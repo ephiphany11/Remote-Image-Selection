@@ -12,9 +12,8 @@ using namespace RSPIP::Algorithm::Selection;
 namespace fs = std::filesystem;
 
 int main(int argc, char* argv[]) {
-    // 强制要求传入经纬度参数
-    if (argc < 8) {
-        SuperDebug::Error("用法: ./SelectionStandalone <输入目录> <输出目录> <目标日期> <MinX> <MaxX> <MinY> <MaxY>");
+    if (argc < 9) {
+        SuperDebug::Error("用法: ./SelectionStandalone <输入目录> <输出目录> <目标日期> <MinX> <MaxX> <MinY> <MaxY> <全省参考底图路径>");
         return -1;
     }
 
@@ -25,6 +24,9 @@ int main(int argc, char* argv[]) {
     double maxX = std::stod(argv[5]);
     double minY = std::stod(argv[6]);
     double maxY = std::stod(argv[7]);
+    
+    // 【修改点 2】：捕获传入的参考底图路径
+    std::string refBaseMap = argv[8]; 
 
     GDALAllRegister();
     CPLSetConfigOption("GDAL_FILENAME_IS_UTF8", "NO");
@@ -65,8 +67,9 @@ int main(int argc, char* argv[]) {
         UcsTileSelection::RunSearch(gridManager.GetMutableGrids(), candidates, toiDate);
         gridManager.ExportGridToShapefile(outDir + "/grid_result.shp", candidates);
 
-        SuperDebug::Info("\n=== 第四步：执行大图镶嵌 ===");
-        MosaicBuilder::Build(gridManager.GetMutableGrids(), candidates, outDir + "/haiyang_mosaic.tif");
+        SuperDebug::Info("\n=== 第四步：执行大图匀色与镶嵌 ===");
+        // 【修改点 3】：将捕获到的底图路径传入 Build 接口
+        MosaicBuilder::Build(gridManager.GetMutableGrids(), candidates, outDir + "/haiyang_mosaic.tif", refBaseMap);
     }
 
     GDALDestroyDriverManager();

@@ -1,4 +1,5 @@
 #include "Algorithm/Selection/MosaicBuilder.h"
+#include "Algorithm/ColorBalance/TileColorBalancer.h"
 #include "Util/SuperDebug.hpp"
 #include <gdal_priv.h>
 #include <gdal_utils.h>
@@ -41,7 +42,8 @@ static std::string FindTciImage(const std::string& safeOrXmlPath) {
 
 bool MosaicBuilder::Build(const std::vector<GridCell>& grids, 
                           const std::vector<ImageMetadata>& candidates, 
-                          const std::string& outTiffPath) {
+                          const std::string& outTiffPath,
+                          const std::string& refBaseMapPath) {
     
     std::map<int, std::vector<const GridCell*>> imageToGrids;
     for (const auto& g : grids) {
@@ -74,7 +76,6 @@ bool MosaicBuilder::Build(const std::vector<GridCell>& grids,
 
         for (const auto* g : gridList) {
             OGRFeature* poFeature = OGRFeature::CreateFeature(pLayer->GetLayerDefn());
-
             double expand = 0.005; 
             OGRLinearRing ring;
             ring.addPoint(g->minX - expand, g->maxY + expand);
@@ -85,24 +86,20 @@ bool MosaicBuilder::Build(const std::vector<GridCell>& grids,
             
             OGRPolygon poly; 
             poly.addRing(&ring);
-            
             poFeature->SetGeometry(&poly);
-            
             (void)pLayer->CreateFeature(poFeature);
-            
             OGRFeature::DestroyFeature(poFeature);
         }
         GDALClose(pMemDS);
-        std::string tempPath = fs::path(outTiffPath).parent_path().string() + "/tmp_" + std::to_string(imgIdx) + ".tif";
+
+        std::string tempPath = fs::path(outTiffPath).parent_path().string() + "/tmp_ori_" + std::to_string(imgIdx) + ".tif";
         GDALDatasetH hSrcDS = GDALOpen(tciPath.c_str(), GA_ReadOnly);
-        
 
         const char* warpOpts[] = {
             "-t_srs", "EPSG:4326", "-tr", "0.0001", "0.0001", "-r", "near",
             "-srcnodata", "0 0 0", "-dstnodata", "0", "-cutline", memVectorPath.c_str(),
             "-crop_to_cutline", "-of", "GTiff", "-co", "COMPRESS=LZW", 
-            "-wo", "NUM_THREADS=ALL_CPUS", 
-            nullptr
+            "-wo", "NUM_THREADS=ALL_CPUS", nullptr
         };
 
         GDALWarpAppOptions* psWarpOpts = GDALWarpAppOptionsNew((char**)warpOpts, nullptr);
@@ -114,7 +111,23 @@ bool MosaicBuilder::Build(const std::vector<GridCell>& grids,
 
         if (hTempDS) {
             GDALClose(hTempDS);
-            tempMaskedTiffs.push_back(tempPath);
+            
+            // ==============================================================
+            // 【核心注入】：执行局部匀色流水线
+            // ==============================================================
+            SuperDebug::Info(">> 正在对切片 {} 进行局部匀色...", imgIdx);
+            std::string balancedPath = fs::path(outTiffPath).parent_path().string() + "/tmp_balanced_" + std::to_string(imgIdx) + ".tif";
+            
+            bool isBalanced = RSPIP::Algorithm::ColorBalance::TileColorBalancer::ProcessTile(tempPath, refBaseMapPath, balancedPath);
+
+            if (isBalanced) {
+                tempMaskedTiffs.push_back(balancedPath);
+                fs::remove(tempPath);
+            } else {
+                SuperDebug::Warn(">> 切片 {} 匀色失败，降级使用原始色彩。", imgIdx);
+                tempMaskedTiffs.push_back(tempPath);
+            }
+            // ==============================================================
         }
     }
 
