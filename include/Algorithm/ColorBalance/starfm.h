@@ -113,36 +113,47 @@ public:
 void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_img,
                        int img_width, int img_height, int process_bands) {
         
-        // 计算总像素数
         size_t total_pixels = (size_t)img_width * img_height * process_bands;
+        size_t pixels_per_band = (size_t)img_width * img_height;
         
-        // 开启 112 核多线程极速并发
+        // 112核并发全开
         #pragma omp parallel for
         for (size_t i = 0; i < total_pixels; ++i) {
-            double h1 = (double)reference_img[i]; // 高分原图 (细节丰富)
-            double l1 = (double)coarse_img1[i];   // cv::blur 生成的模糊图 (纯底色)
-            double l2 = (double)coarse_img2[i];   // 参考大底图 (色彩完美无缝)
+            
+            // 【新增】：根据 1D 索引反推当前像素的 2D 物理坐标 (完美兼容 BSQ 内存排列)
+            size_t pixel_index = i % pixels_per_band;
+            int y = pixel_index / img_width;
+            int x = pixel_index % img_width;
 
-            // 【第一道防线】：遇到原始图像本身的黑边（0值），直接透明输出 0
+            double h1 = (double)reference_img[i];
+            double l1 = (double)coarse_img1[i];
+            double l2 = (double)coarse_img2[i];
+
             if (h1 == 0.0 || l2 == 0.0) {
                 result_img[i] = 0;
                 continue;
             }
 
-            // 纹理放大器：找回因为去掉了 Wallis 而丢失的锐度细节
-            // 如果觉得细节不够，可以改成 1.8 或 2.0
-            double detail_gain = 1.5; 
-            
-            // 【核心降维方程】：最终颜色 = 底图颜色 + 放大后的高分纹理残差
-            double val = l2 + (h1 - l1) * detail_gain;
-            
-            // 【第二道防线】：截断保护与“防透明漏洞”
-            if (val > 255.0) {
-                val = 255.0; // 防止过曝变白
+            // 【核心数学逻辑：边缘距离感知】
+            // 计算当前像素到上、下、左、右四条绝对边缘的最短物理距离
+            int dist_x = std::min(x, img_width - 1 - x);
+            int dist_y = std::min(y, img_height - 1 - y);
+            int min_dist = std::min(dist_x, dist_y);
+
+            // 【核心缝隙消除技术：边缘频域羽化】
+            int fade_pixels = 30; // 设定 30 个像素（约 300 米）的羽化过渡区
+            double current_gain = 1.5; // 中心区域保持完美细节的 1.5 倍增益
+
+            if (min_dist < fade_pixels) {
+                // 距离边缘越近，高频细节的增益越小，直到绝对边缘处降为 0
+                current_gain = 1.5 * ((double)min_dist / fade_pixels);
             }
-            if (val <= 0.0) {
-                val = 1.0;   // 【极度关键】算出来哪怕再黑，也必须给 1！绝对不能占用 0 导致被 GDAL 抠出透明缝隙！
-            }
+
+            // 执行衰减融合：边缘处 current_gain 趋近于 0，(h1 - l1) 被消弭，像素平滑退化为绝对无缝的大底图 l2
+            double val = l2 + (h1 - l1) * current_gain;
+            
+            if (val > 255.0) val = 255.0;
+            if (val <= 0.0) val = 1.0; // 严防 0 值撞车产生透明漏缝
             
             result_img[i] = (T)val;
         }
