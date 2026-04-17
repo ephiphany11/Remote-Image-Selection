@@ -111,113 +111,42 @@ public:
 //        }
 //    }
 void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_img,
-                   int img_width, int img_height, int process_bands) {
-    
-    // 按行并行，严格限制 40 线程，防止搞崩公用服务器
-    #pragma omp parallel for num_threads(40)
-    for (int i = 0; i < img_height; ++i) {
-        for (int j = 0; j < img_width; ++j) {
-            
-            // 1. 黑边拦截：中心像元任一波段为 0 则直接填 0 跳过
-            bool is_nodata = false;
-            for (int n = 0; n < process_bands; ++n) {
-                if (reference_img[n * img_width * img_height + i * img_width + j] == 0) {
-                    is_nodata = true; break;
-                }
-            }
-            if (is_nodata) {
-                for (int n = 0; n < process_bands; ++n) {
-                    result_img[n * img_width * img_height + i * img_width + j] = 0;
-                }
+                       int img_width, int img_height, int process_bands) {
+        
+        // 计算总像素数
+        size_t total_pixels = (size_t)img_width * img_height * process_bands;
+        
+        // 开启 112 核多线程极速并发
+        #pragma omp parallel for
+        for (size_t i = 0; i < total_pixels; ++i) {
+            double h1 = (double)reference_img[i]; // 高分原图 (细节丰富)
+            double l1 = (double)coarse_img1[i];   // cv::blur 生成的模糊图 (纯底色)
+            double l2 = (double)coarse_img2[i];   // 参考大底图 (色彩完美无缝)
+
+            // 【第一道防线】：遇到原始图像本身的黑边（0值），直接透明输出 0
+            if (h1 == 0.0 || l2 == 0.0) {
+                result_img[i] = 0;
                 continue;
             }
 
-            // 提前计算好该中心像素邻域内的统一权重 (基于所有波段的综合差异)
-            vector<double> combined_weights(window_size * window_size, 0.0);
-            double weight_sum = 0.0;
-            int valid_neighbors = 0;
-
-            for (int wi = 0; wi < window_size; ++wi) {
-                for (int wj = 0; wj < window_size; ++wj) {
-                    int i_actual = max(0, min(img_height - 1, i + wi - half_window));
-                    int j_actual = max(0, min(img_width - 1, j + wj - half_window));
-                    size_t win_index = wi * window_size + wj;
-
-                    // 黑边毒化拦截：邻域像元如果包含 0，直接踢出候选池
-                    bool neighbor_nodata = false;
-                    for (int n = 0; n < process_bands; ++n) {
-                        size_t img_index = n * img_width * img_height + i_actual * img_width + j_actual;
-                        if (reference_img[img_index] == 0 || coarse_img1[img_index] == 0 || coarse_img2[img_index] == 0) {
-                            neighbor_nodata = true; break;
-                        }
-                    }
-                    if (neighbor_nodata) continue;
-
-                    double distance = sqrt(pow(wi - half_window, 2) + pow(wj - half_window, 2));
-                    double distance_weight = 1.0 / (1.0 + distance / spatial_param_a);
-
-                    double total_spec_diff = 0.0;
-                    double total_temp_diff = 0.0;
-                    double total_center_diff = 0.0; // 【核心修复】：邻居与中心像元的相似度惩罚
-
-                    for (int n = 0; n < process_bands; ++n) {
-                        size_t img_index = n * img_width * img_height + i_actual * img_width + j_actual;
-                        size_t center_index = n * img_width * img_height + i * img_width + j;
-
-                        total_spec_diff += abs((double)reference_img[img_index] - (double)coarse_img1[img_index]);
-                        total_temp_diff += abs((double)coarse_img1[img_index] - (double)coarse_img2[img_index]);
-                        // 加入同类地物判断
-                        total_center_diff += abs((double)reference_img[img_index] - (double)reference_img[center_index]); 
-                    }
-                    total_spec_diff /= process_bands;
-                    total_temp_diff /= process_bands;
-                    total_center_diff /= process_bands;
-
-                    // 【核心约束】：不但要求高低分一致，还强制要求必须是同类地物
-                    if (total_spec_diff <= spectral_threshold && 
-                        total_temp_diff <= temporal_threshold && 
-                        total_center_diff <= spectral_threshold) { 
-                        
-                        double spec_similarity = 1.0 / (1.0 + total_spec_diff / spectral_threshold);
-                        double temp_similarity = 1.0 / (1.0 + total_temp_diff / temporal_threshold);
-                        
-                        double weight = spec_similarity * temp_similarity * distance_weight;
-                        combined_weights[win_index] = weight;
-                        weight_sum += weight;
-                        valid_neighbors++;
-                    }
-                }
+            // 纹理放大器：找回因为去掉了 Wallis 而丢失的锐度细节
+            // 如果觉得细节不够，可以改成 1.8 或 2.0
+            double detail_gain = 1.5; 
+            
+            // 【核心降维方程】：最终颜色 = 底图颜色 + 放大后的高分纹理残差
+            double val = l2 + (h1 - l1) * detail_gain;
+            
+            // 【第二道防线】：截断保护与“防透明漏洞”
+            if (val > 255.0) {
+                val = 255.0; // 防止过曝变白
             }
-
-            // 2. 将算好的统一权重，无差别地应用到 RGB 各个波段，彻底消灭波段撕裂
-            for (int n = 0; n < process_bands; ++n) {
-                size_t center_index = n * img_width * img_height + i * img_width + j;
-
-                if (weight_sum > eps && valid_neighbors > 0) {
-                    double weighted_prediction = 0.0;
-                    for (int wi = 0; wi < window_size; ++wi) {
-                        for (int wj = 0; wj < window_size; ++wj) {
-                            size_t win_index = wi * window_size + wj;
-                            if (combined_weights[win_index] > 0) {
-                                int i_actual = max(0, min(img_height - 1, i + wi - half_window));
-                                int j_actual = max(0, min(img_width - 1, j + wj - half_window));
-                                size_t img_index = n * img_width * img_height + i_actual * img_width + j_actual;
-
-                                double prediction = (double)coarse_img2[img_index] + ((double)reference_img[img_index] - (double)coarse_img1[img_index]);
-                                weighted_prediction += combined_weights[win_index] * prediction;
-                            }
-                        }
-                    }
-                    result_img[center_index] = (T)max(0.0, min(255.0, weighted_prediction / weight_sum));
-                } else {
-                    // 退化分支：只用自身，不做空间加权
-                    double simple_prediction = (double)coarse_img2[center_index] + ((double)reference_img[center_index] - (double)coarse_img1[center_index]);
-                    result_img[center_index] = (T)max(0.0, min(255.0, simple_prediction));
-                }
+            if (val <= 0.0) {
+                val = 1.0;   // 【极度关键】算出来哪怕再黑，也必须给 1！绝对不能占用 0 导致被 GDAL 抠出透明缝隙！
             }
+            
+            result_img[i] = (T)val;
         }
     }
-}
     bool ProcessFullImage(const string& reference_path, const string& coarse_path1,
                           const string& coarse_path2, const string& output_path) {
         
