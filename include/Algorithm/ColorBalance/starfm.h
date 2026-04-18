@@ -29,87 +29,7 @@ public:
         
         this->half_window = window_size / 2;
     }
-
-//   void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_img,
-//                   int img_width, int img_height, int process_bands) {
-//    
-//    // 增加 OpenMP 制导语句并限定使用 40 个线程
-//    #pragma omp parallel for num_threads(40)
-//    for (int i = 0; i < img_height; ++i) {
-//        // 关键安全修改：将 vector 的声明下推到循环内部，隔离线程内存空间
-//        vector<double> spectral_weights(window_size * window_size, 0.0);
-//        vector<double> temporal_weights(window_size * window_size, 0.0);
-//        vector<double> distance_weights(window_size * window_size, 0.0);
-//        vector<double> combined_weights(window_size * window_size, 0.0);
-//
-//        for (int j = 0; j < img_width; ++j) {
-//                bool is_nodata = true;
-//                for (int n = 0; n < process_bands; ++n) {
-//                    if (reference_img[n * img_width * img_height + i * img_width + j] != 0) {
-//                        is_nodata = false; 
-//                        break; // 只要有一个波段有值，就说明是有效像素，打断检查
-//                    }
-//                }
-//
-//                if (is_nodata) {
-//                    // 如果确认是黑边，直接在结果图里填 0（保持透明）
-//                    for (int n = 0; n < process_bands; ++n) {
-//                        result_img[n * img_width * img_height + i * img_width + j] = 0;
-//                    }
-//                    continue; // 极其重要：直接跳过后面的滑动窗口运算，提速防溢出！
-//                }
-//                // 注意这里只处理前 3 个波段 (RGB)
-//                for (int n = 0; n < process_bands; ++n) {
-//                    size_t center_index = n * img_width * img_height + i * img_width + j;
-//
-//                    fill(spectral_weights.begin(), spectral_weights.end(), 0.0);
-//                    fill(temporal_weights.begin(), temporal_weights.end(), 0.0);
-//                    fill(distance_weights.begin(), distance_weights.end(), 0.0);
-//                    fill(combined_weights.begin(), combined_weights.end(), 0.0);
-//
-//                    double weight_sum = 0.0;
-//                    double weighted_prediction = 0.0;
-//                    int valid_neighbors = 0;
-//
-//                    for (int wi = 0; wi < window_size; ++wi) {
-//                        for (int wj = 0; wj < window_size; ++wj) {
-//                            int i_actual = max(0, min(img_height - 1, i + wi - half_window));
-//                            int j_actual = max(0, min(img_width - 1, j + wj - half_window));
-//
-//                            size_t img_index = n * img_width * img_height + i_actual * img_width + j_actual;
-//                            size_t win_index = wi * window_size + wj;
-//
-//                            spectral_weights[win_index] = abs((double)reference_img[img_index] - (double)coarse_img1[img_index]);
-//                            temporal_weights[win_index] = abs((double)coarse_img1[img_index] - (double)coarse_img2[img_index]);
-//
-//                            double distance = sqrt((wi - half_window) * (wi - half_window) + (wj - half_window) * (wj - half_window));
-//                            distance_weights[win_index] = 1.0 / (1.0 + distance / spatial_param_a);
-//
-//                            double spec_similarity = 1.0 / (1.0 + spectral_weights[win_index] / spectral_threshold);
-//                            double temp_similarity = 1.0 / (1.0 + temporal_weights[win_index] / temporal_threshold);
-//
-//                            combined_weights[win_index] = spec_similarity * temp_similarity * distance_weights[win_index];
-//
-//                            if (spectral_weights[win_index] <= spectral_threshold && temporal_weights[win_index] <= temporal_threshold) {
-//                                double prediction = (double)coarse_img2[img_index] + ((double)reference_img[img_index] - (double)coarse_img1[img_index]);
-//                                weighted_prediction += combined_weights[win_index] * prediction;
-//                                weight_sum += combined_weights[win_index];
-//                                valid_neighbors++;
-//                            }
-//                        }
-//                    }
-//
-//                    if (weight_sum > eps && valid_neighbors > 0) {
-//                        double final_value = max(0.0, min(255.0, weighted_prediction / weight_sum));
-//                        result_img[center_index] = (T)final_value;
-//                    } else {
-//                        double simple_prediction = max(0.0, min(255.0, (double)coarse_img2[center_index] + ((double)reference_img[center_index] - (double)coarse_img1[center_index])));
-//                        result_img[center_index] = (T)simple_prediction;
-//                    }
-//                }
-//            }
-//        }
-//    }
+    
 void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_img,
                        int img_width, int img_height, int process_bands) {
         
@@ -142,13 +62,11 @@ void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_i
 
             // 【核心缝隙消除技术：边缘频域羽化】
             int fade_pixels = 30; // 设定 30 个像素（约 300 米）的羽化过渡区
-            double current_gain = 1.5; // 中心区域保持完美细节的 1.5 倍增益
-
+            double current_gain = 1.0; 
+             
             if (min_dist < fade_pixels) {
-                // 距离边缘越近，高频细节的增益越小，直到绝对边缘处降为 0
-                current_gain = 1.5 * ((double)min_dist / fade_pixels);
-            }
-
+             current_gain = 1.0 * ((double)min_dist / fade_pixels);
+             }
             // 执行衰减融合：边缘处 current_gain 趋近于 0，(h1 - l1) 被消弭，像素平滑退化为绝对无缝的大底图 l2
             double val = l2 + (h1 - l1) * current_gain;
             

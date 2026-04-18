@@ -69,7 +69,7 @@ int main(int argc, char* argv[]) {
 
         SuperDebug::Info("\n=== 第四步：执行大图匀色与镶嵌 ===");
         // 【修改点 3】：将捕获到的底图路径传入 Build 接口
-        MosaicBuilder::Build(gridManager.GetMutableGrids(), candidates, outDir + "/haiyang.tif", refBaseMap);
+        MosaicBuilder::Build(gridManager.GetMutableGrids(), candidates, outDir + "/shandong.tif", refBaseMap);
     }
 
     GDALDestroyDriverManager();

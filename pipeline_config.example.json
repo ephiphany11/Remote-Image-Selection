@@ -1,0 +1,18 @@
+{
+  "inputDir": "E:/RSPIP/input_safe",
+  "outputDir": "E:/RSPIP/output",
+  "toiDate": "20260401",
+  "referenceBaseMapPath": "E:/RSPIP/basemap/shandong_ref.tif",
+
+  "minX": 118.00,
+  "maxX": 123.00,
+  "minY": 34.00,
+  "maxY": 38.50,
+
+  "gridSize": 0.05,
+  "outputMosaicFileName": "haiyang.tif",
+  "outputGridFileName": "grid_result.shp",
+
+  "projLibPath": "",
+  "projDataPath": ""
+}

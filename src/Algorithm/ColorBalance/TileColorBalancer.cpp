@@ -2,7 +2,7 @@
 #include "Algorithm/ColorBalance/starfm.h"
 #include <filesystem>
 #include <iostream>
-#include <opencv2/opencv.hpp> // 引入 OpenCV
+#include <opencv2/opencv.hpp>
 #include <gdal_priv.h>
 
 extern bool ExtractAndMatchReference(const std::string& bigRefPath, const std::string& tilePath, const std::string& outRefTilePath);
@@ -33,8 +33,8 @@ static bool GenerateVirtualLowPass(const std::string& inputPath, const std::stri
         poSrcDS->GetRasterBand(b)->RasterIO(GF_Read, 0, 0, w, h, mat.data, w, h, GDT_Byte, 0, 0);
         
         if (b <= 3) {
-            // 提取基底色彩
-            cv::blur(mat, mat, cv::Size(15, 15));
+            // 提取基底色彩：使用高斯滤波替换均值滤波，消除振铃效应且严格破坏边缘
+            cv::GaussianBlur(mat, mat, cv::Size(15, 15), 0);
         }
         
         poDstDS->GetRasterBand(b)->RasterIO(GF_Write, 0, 0, w, h, mat.data, w, h, GDT_Byte, 0, 0);
@@ -67,7 +67,7 @@ bool TileColorBalancer::ProcessTile(const std::string& inputTileH1,
         return false;
     }
 
-    // 第三步：交给现有的 STARFM 框架（不修改你原本的 STARFM 逻辑）
+    // 第三步：交给现有的 STARFM 框架
     STARFM_Optimized<GByte> starfm;
     bool success = starfm.ProcessFullImage(inputTileH1, virtualLowL1, refTileUpL2, outputBalanced);
 
