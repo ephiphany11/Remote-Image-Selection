@@ -5,6 +5,7 @@
 
 namespace RSPIP::Algorithm {
 
+<<<<<<< HEAD
 /**
  * @brief MOSAIC 处理状态码。
  *
@@ -104,11 +105,58 @@ struct MosaicResponse {
      * @brief 判断流程是否成功。
      * @return 成功返回 true，否则 false。
      */
+=======
+enum class MosaicStatus {
+    Ok = 0,
+    InvalidArgument = 1001,
+    InputNotFound = 1002,
+    NoCandidateImages = 1003,
+    GridGenerationFailed = 1004,
+    MosaicBuildFailed = 1005,
+};
+
+struct GeoBounds {
+    double minX = 0.0;
+    double maxX = 0.0;
+    double minY = 0.0;
+    double maxY = 0.0;
+};
+
+struct MosaicRequest {
+    std::string inputDir;
+    std::string outputDir;
+    std::string toiDate;
+    GeoBounds bounds;
+    std::string referenceBaseMapPath;
+
+    double gridSize = 0.05;
+    std::string outputMosaicFileName = "mosaic.tif";
+    std::string outputGridFileName = "grid_result.shp";
+
+    std::string projLibPath;
+    std::string projDataPath;
+};
+
+struct MosaicResponse {
+    MosaicStatus status = MosaicStatus::Ok;
+    std::string message;
+
+    std::string mosaicPath;
+    std::string gridResultPath;
+
+    int discoveredSafeCount = 0;
+    int validCandidateCount = 0;
+    int targetGridCount = 0;
+    int coveredGridCount = 0;
+    int usedImageCount = 0;
+
+>>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
     bool IsSuccess() const {
         return status == MosaicStatus::Ok;
     }
 };
 
+<<<<<<< HEAD
 /**
  * @brief MOSAIC 流水线抽象接口。
  */
@@ -134,11 +182,22 @@ public:
      * @param request 请求参数。
      * @return 处理结果。
      */
+=======
+class IMosaicPipeline {
+public:
+    virtual ~IMosaicPipeline() = default;
+    virtual MosaicResponse Run(const MosaicRequest& request) = 0;
+};
+
+class DefaultMosaicPipeline final : public IMosaicPipeline {
+public:
+>>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
     MosaicResponse Run(const MosaicRequest& request) override;
 };
 
 // 从 JSON 文件加载请求参数。
 // 返回 true 表示加载成功，false 表示失败，错误信息写入 errorMessage。
+<<<<<<< HEAD
 /**
  * @brief 从 JSON 文件加载 MosaicRequest。
  * @param jsonPath JSON 配置文件路径。
@@ -146,6 +205,8 @@ public:
  * @param errorMessage 输出参数，加载失败时写入错误原因。
  * @return 成功返回 true，失败返回 false。
  */
+=======
+>>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
 bool LoadMosaicRequestFromJson(const std::string& jsonPath,
                                MosaicRequest& request,
                                std::string& errorMessage);

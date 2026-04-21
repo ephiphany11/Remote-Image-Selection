@@ -1,64 +1,39 @@
-#include "Algorithm/Selection/MetadataExtractor.h"
-#include "Algorithm/Selection/AdaptiveGridManager.h"
-#include "Algorithm/Selection/UcsTileSelection.h"
-#include "Algorithm/Selection/MosaicBuilder.h"
+#include "Algorithm/MosaicPipeline.h"
 #include "Util/SuperDebug.hpp"
-#include <gdal_priv.h>
-#include <vector>
 #include <string>
-#include <filesystem>
 
-using namespace RSPIP::Algorithm::Selection;
-namespace fs = std::filesystem;
+using namespace RSPIP::Algorithm;
 
 int main(int argc, char* argv[]) {
-    if (argc < 9) {
-        SuperDebug::Error("用法: ./SelectionStandalone <输入目录> <输出目录> <目标日期> <MinX> <MaxX> <MinY> <MaxY> <全省参考底图路径>");
-        return -1;
-    }
+    MosaicRequest request;
+    request.gridSize = 0.05;
+    request.outputMosaicFileName = "haiyang.tif";
+    request.outputGridFileName = "grid_result.shp";
 
-    std::string inputDir = argv[1];
-    std::string outDir = argv[2];
-    std::string toiDate = argv[3];
-    double minX = std::stod(argv[4]);
-    double maxX = std::stod(argv[5]);
-    double minY = std::stod(argv[6]);
-    double maxY = std::stod(argv[7]);
-    
-    // 【修改点 2】：捕获传入的参考底图路径
-    std::string refBaseMap = argv[8]; 
-
-    GDALAllRegister();
-    CPLSetConfigOption("GDAL_FILENAME_IS_UTF8", "NO");
-    CPLSetConfigOption("GDAL_MAX_DATASET_POOL_SIZE", "1024");
-    CPLSetConfigOption("PROJ_LIB", "/mnt/rxm/sentinel_env/share/proj");
-    CPLSetConfigOption("PROJ_DATA", "/mnt/rxm/sentinel_env/share/proj");
-   
-    if (!fs::exists(inputDir)) {
-        SuperDebug::Error("找不到影像目录: {}", inputDir);
-        return -1;
-    }
-
-    if (!fs::exists(outDir)) {
-        fs::create_directories(outDir);
-    }
-
-    std::vector<std::string> imagePaths;
-    for (const auto& entry : fs::directory_iterator(inputDir)) {
-        if (entry.is_directory() && entry.path().string().find(".SAFE") != std::string::npos) {
-            imagePaths.push_back(entry.path().string());
+    if (argc == 3 && std::string(argv[1]) == "--config") {
+        std::string errorMessage;
+        if (!LoadMosaicRequestFromJson(argv[2], request, errorMessage)) {
+            SuperDebug::Error("配置加载失败: {}", errorMessage);
+            return static_cast<int>(MosaicStatus::InvalidArgument);
         }
-    }
-    
-    SuperDebug::Info("自动扫描完毕，共发现 {} 景候选影像", imagePaths.size());
+    } else {
+        if (argc < 9) {
+            SuperDebug::Error("用法1: ./SelectionStandalone <输入目录> <输出目录> <目标日期> <MinX> <MaxX> <MinY> <MaxY> <全省参考底图路径>");
+            SuperDebug::Error("用法2: ./SelectionStandalone --config <配置JSON路径>");
+            return -1;
+        }
 
-    SuperDebug::Info("\n=== 第一步：提取数据元数据与云掩膜 ===");
-    std::vector<ImageMetadata> candidates;
-    for (size_t i = 0; i < imagePaths.size(); ++i) {
-        ImageMetadata meta = MetadataExtractor::Extract(imagePaths[i]);
-        if (meta.footprint) candidates.push_back(std::move(meta));
+        request.inputDir = argv[1];
+        request.outputDir = argv[2];
+        request.toiDate = argv[3];
+        request.bounds.minX = std::stod(argv[4]);
+        request.bounds.maxX = std::stod(argv[5]);
+        request.bounds.minY = std::stod(argv[6]);
+        request.bounds.maxY = std::stod(argv[7]);
+        request.referenceBaseMapPath = argv[8];
     }
 
+<<<<<<< HEAD
     SuperDebug::Info("\n=== 第二步：按经纬度铺设自适应网格 ===");
     AdaptiveGridManager gridManager(0.05); 
     
@@ -70,8 +45,22 @@ int main(int argc, char* argv[]) {
         SuperDebug::Info("\n=== 第四步：执行大图匀色与镶嵌 ===");
         // 【修改点 3】：将捕获到的底图路径传入 Build 接口
         MosaicBuilder::Build(gridManager.GetMutableGrids(), candidates, outDir + "/shandong.tif", refBaseMap);
+=======
+    DefaultMosaicPipeline pipeline;
+    const MosaicResponse response = pipeline.Run(request);
+    if (!response.IsSuccess()) {
+        SuperDebug::Error("处理失败，错误码: {}, 原因: {}", static_cast<int>(response.status), response.message);
+        return static_cast<int>(response.status);
+>>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
     }
 
-    GDALDestroyDriverManager();
+    SuperDebug::Info("处理完成，输出影像: {}", response.mosaicPath);
+    SuperDebug::Info("网格结果: {}", response.gridResultPath);
+    SuperDebug::Info("候选影像: {}, 有效影像: {}, 覆盖网格: {}/{}", 
+                     response.discoveredSafeCount,
+                     response.validCandidateCount,
+                     response.coveredGridCount,
+                     response.targetGridCount);
+
     return 0;
 }
