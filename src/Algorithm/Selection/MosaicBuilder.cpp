@@ -44,7 +44,6 @@ static std::string FindTciImage(const std::string& safeOrXmlPath) {
     return "";
 }
 
-<<<<<<< HEAD
 // 缓存每张图的句柄和相对于底图的物理像素位置
 struct TileMeta {
     GDALDatasetH ds;
@@ -104,11 +103,6 @@ bool MosaicBuilder::GenerateWeightMap(const std::string& inputTiff, const std::s
 
     return true;
 }
-=======
-struct TileExtent {
-    double minX, minY, maxX, maxY;
-};
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
 
 bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTiffs,
                                           const std::vector<std::string>& weightTiffs,
@@ -117,7 +111,6 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
     double resX = 0.0001, resY = 0.0001;
     int totalWidth = static_cast<int>(std::round((maxX - minX) / resX));
     int totalHeight = static_cast<int>(std::round((maxY - minY) / resY));
-<<<<<<< HEAD
 
     std::vector<TileMeta> tileMetas;
 
@@ -126,43 +119,11 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
         GDALDatasetH hSrcTile = GDALOpen(tileTiffs[i].c_str(), GA_ReadOnly);
         if (!hSrcTile) continue;
 
-=======
-    std::string sMinX = std::to_string(minX), sMinY = std::to_string(minY);
-    std::string sMaxX = std::to_string(maxX), sMaxY = std::to_string(maxY);
-    std::vector<GDALDatasetH> alignedTiles;
-    std::vector<GDALDatasetH> alignedWeights;
-    std::vector<GDALDatasetH> sourceDatasets; 
-    // 【核心优化 1】：提前记录每一景真实影像的物理边界
-    std::vector<TileExtent> extents;
-    for (size_t i = 0; i < tileTiffs.size(); ++i) {
-        std::string tileVrt = tileTiffs[i] + ".vrt";
-        std::string weightVrt = weightTiffs[i] + ".vrt";
-        const char* warpOpts[] = {
-            "-te", sMinX.c_str(), sMinY.c_str(), sMaxX.c_str(), sMaxY.c_str(),
-            "-tr", "0.0001", "0.0001", "-of", "VRT", nullptr
-        };
-        GDALWarpAppOptions* psOpts = GDALWarpAppOptionsNew(const_cast<char**>(warpOpts), nullptr);
-        GDALDatasetH hSrcTile = GDALOpen(tileTiffs[i].c_str(), GA_ReadOnly);
-        if (!hSrcTile) { GDALWarpAppOptionsFree(psOpts); continue; }
-        // 提取物理坐标边界
-        double gt[6];
-        if (GDALGetGeoTransform(hSrcTile, gt) == CE_None) {
-            TileExtent ext;
-            ext.minX = gt[0];
-            ext.maxY = gt[3];
-            ext.maxX = ext.minX + GDALGetRasterXSize(hSrcTile) * gt[1];
-            ext.minY = ext.maxY + GDALGetRasterYSize(hSrcTile) * gt[5]; // gt[5] 是负的像素分辨率
-            extents.push_back(ext);
-        }
-        GDALDatasetH hWarpedTile = GDALWarp(tileVrt.c_str(), nullptr, 1, &hSrcTile, psOpts, nullptr);
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
         GDALDatasetH hSrcWeight = GDALOpen(weightTiffs[i].c_str(), GA_ReadOnly);
         if (!hSrcWeight) {
             GDALClose(hSrcTile);
-            extents.pop_back(); // 保持对齐
             continue;
         }
-<<<<<<< HEAD
 
         double gt[6];
         if (GDALGetGeoTransform(hSrcTile, gt) == CE_None) {
@@ -174,29 +135,14 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
             int h = GDALGetRasterYSize(hSrcTile);
 
             tileMetas.push_back({hSrcTile, hSrcWeight, offsetX, offsetY, w, h});
-=======
-        GDALDatasetH hWarpedWeight = GDALWarp(weightVrt.c_str(), nullptr, 1, &hSrcWeight, psOpts, nullptr);
-        GDALWarpAppOptionsFree(psOpts);
-        if (hWarpedTile != nullptr && hWarpedWeight != nullptr) {
-            alignedTiles.push_back(hWarpedTile);
-            alignedWeights.push_back(hWarpedWeight);
-            sourceDatasets.push_back(hSrcTile);
-            sourceDatasets.push_back(hSrcWeight);
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
         } else {
             GDALClose(hSrcTile);
             GDALClose(hSrcWeight);
-            extents.pop_back();
         }
     }
-<<<<<<< HEAD
 
     if (tileMetas.empty()) return false;
 
-=======
-    if (alignedTiles.empty()) return false;
-    // 拉满 GDAL 内部缓存 (例如 4GB) 减少硬盘摩擦
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
     CPLSetConfigOption("GDAL_CACHEMAX", "4096");
     GDALDriverH hDriver = GDALGetDriverByName("GTiff");
     char** pOptions = NULL;
@@ -212,18 +158,13 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
         GDALRasterBandH bOut = GDALGetRasterBand(hOut, i);
         if(bOut) GDALSetRasterNoDataValue(bOut, 0);
     }
-<<<<<<< HEAD
 
-=======
-    // 【核心优化 2】：将块大小翻倍至 4096，并提前在堆区申请好物理内存，杜绝循环内的 new/delete
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
     int blockSize = 4096; 
     cv::Mat preAllocSumPixel(blockSize, blockSize, CV_32FC3);
     cv::Mat preAllocSumWeight(blockSize, blockSize, CV_32FC1);
     std::vector<cv::Mat> preAllocBands(3);
     for(int b = 0; b < 3; ++b) preAllocBands[b] = cv::Mat(blockSize, blockSize, CV_8UC1);
     cv::Mat preAllocTileWeight(blockSize, blockSize, CV_32FC1);
-<<<<<<< HEAD
 
     for (int y = 0; y < totalHeight; y += blockSize) {
         int curHeight = std::min(blockSize, totalHeight - y);
@@ -275,61 +216,17 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
                         (void)GDALRasterIO(hBand, GF_Read, srcX, srcY, reqW, reqH, 
                                            currentBands[b-1].data, reqW, reqH, GDT_Byte, 
                                            1, currentBands[b-1].step);
-=======
-    for (int y = 0; y < totalHeight; y += blockSize) {
-        int curHeight = std::min(blockSize, totalHeight - y);
-        // 计算当前 Block 的地理 Y 范围
-        double blockMaxY = maxY - y * resY;
-        double blockMinY = blockMaxY - curHeight * resY;
-        for (int x = 0; x < totalWidth; x += blockSize) {
-            int curWidth = std::min(blockSize, totalWidth - x);
-            // 计算当前 Block 的地理 X 范围
-            double blockMinX = minX + x * resX;
-            double blockMaxX = blockMinX + curWidth * resX;
-            // 使用 OpenCV 的 ROI (感兴趣区域) 机制，不发生真实拷贝，直接映射到预分配的内存上
-            cv::Rect roi(0, 0, curWidth, curHeight);
-            cv::Mat sumPixel = preAllocSumPixel(roi);
-            cv::Mat sumWeight = preAllocSumWeight(roi);
-            // 原地清零
-            sumPixel.setTo(cv::Scalar(0, 0, 0));
-            sumWeight.setTo(cv::Scalar(0));
-            bool hasIntersection = false;
-            for (size_t i = 0; i < alignedTiles.size(); ++i) {
-                // 【核心优化 3】：空间相交检测 (AABB Collision)
-                const auto& ext = extents[i];
-                double buffer = 0.0002; // 放宽两个像素的容差，防止接缝漏算
-                // 如果当前切片的边界和这个 Block 完全不沾边，直接跳过！
-                if (blockMinX > ext.maxX + buffer || blockMaxX < ext.minX - buffer ||
-                    blockMinY > ext.maxY + buffer || blockMaxY < ext.minY - buffer) {
-                    continue; 
-                }
-                hasIntersection = true;
-                bool validTile = true;
-                std::vector<cv::Mat> currentBands(3);
-                for(int b = 1; b <= 3; ++b) {
-                    currentBands[b-1] = preAllocBands[b-1](roi);
-                    currentBands[b-1].setTo(cv::Scalar(0));
-                    GDALRasterBandH hBand = GDALGetRasterBand(alignedTiles[i], b);
-                    if (hBand) {
-                        (void)GDALRasterIO(hBand, GF_Read, x, y, curWidth, curHeight, 
-                                           currentBands[b-1].data, curWidth, curHeight, GDT_Byte, 0, 0);
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
                     } else { validTile = false; }
                 }
                 if (!validTile) continue;
+
                 cv::Mat tileData;
                 cv::merge(currentBands, tileData);
                 tileData.convertTo(tileData, CV_32FC3);
-<<<<<<< HEAD
 
                 cv::Mat tileWeight = preAllocTileWeight(activeRoi);
                 tileWeight.setTo(cv::Scalar(0));
                 GDALRasterBandH hWBand = GDALGetRasterBand(tile.weightDs, 1);
-=======
-                cv::Mat tileWeight = preAllocTileWeight(roi);
-                tileWeight.setTo(cv::Scalar(0));
-                GDALRasterBandH hWBand = GDALGetRasterBand(alignedWeights[i], 1);
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
                 if (hWBand) {
                     // 补上最后两个步长参数：sizeof(float) 和 step
                     (void)GDALRasterIO(hWBand, GF_Read, srcX, srcY, reqW, reqH, 
@@ -338,12 +235,12 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
                 }
                 cv::patchNaNs(tileWeight, 0.0);
                 cv::max(tileWeight, cv::Scalar(0.0f), tileWeight);
+
                 std::vector<cv::Mat> channels;
                 cv::split(tileData, channels);
                 for(int c=0; c<3; ++c) channels[c] = channels[c].mul(tileWeight);
                 cv::Mat weightedTile;
                 cv::merge(channels, weightedTile);
-<<<<<<< HEAD
 
                 // 精准累加到 sum 矩阵的有效区域内
                 cv::Mat targetSumPixel = preAllocSumPixel(activeRoi);
@@ -354,13 +251,6 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
 
             if (!hasIntersection) continue; 
 
-=======
-                sumPixel += weightedTile;
-                sumWeight += tileWeight;
-            }
-            // 如果整个 Block 没有任何影像覆盖，直接跳过数学除法和硬盘写入，极大地加速海洋或省外空白区域的处理
-            if (!hasIntersection) continue; 
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357
             cv::Mat resultFloat;
             std::vector<cv::Mat> sumChannels;
             cv::split(sumPixel, sumChannels);
@@ -373,6 +263,7 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
             }
             cv::merge(sumChannels, resultFloat);
             cv::patchNaNs(resultFloat, 0.0);
+
             cv::Mat resultByte;
             resultFloat.convertTo(resultByte, CV_8UC3);
             std::vector<cv::Mat> outBands;
@@ -388,6 +279,7 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
             }
         }
     }
+
     GDALClose(hOut);
     for (auto ds : tileMetas) {
         GDALClose(ds.ds);
@@ -396,6 +288,7 @@ bool MosaicBuilder::DistanceWeightedBlend(const std::vector<std::string>& tileTi
     CSLDestroy(pOptions);
     return true;
 }
+
 bool MosaicBuilder::Build(const std::vector<GridCell>& grids, 
                           const std::vector<ImageMetadata>& candidates, 
                           const std::string& outTiffPath,
@@ -510,9 +403,5 @@ bool MosaicBuilder::Build(const std::vector<GridCell>& grids,
     if (isSuccess) SuperDebug::Info("镶嵌大图保存成功: {}", finalOutPath);
     return isSuccess;
 }
-<<<<<<< HEAD
 
 } 
-=======
-} 
->>>>>>> a8c4a1d7d8892cc4e2cc84c48fd0da40019fc357

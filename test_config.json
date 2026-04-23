@@ -1,0 +1,13 @@
+{
+    "inputDir": "/mnt/rxm/sentinel/sentinel_mini",
+    "outputDir": "/mnt/rxm/output",
+    "toiDate": "20260220",
+    "referenceBaseMapPath": "/mnt/rxm/base_maps/shandong_refer.tif",
+    "minX": 114.5,
+    "maxX": 123.0,
+    "minY": 34.2,
+    "maxY": 38.5,
+    "gridSize": 0.05,
+    "outputMosaicFileName": "shandong_mosaic.tif",
+    "outputGridFileName": "grid_result.shp"
+}
