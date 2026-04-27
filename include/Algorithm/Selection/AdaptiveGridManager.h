@@ -15,6 +15,7 @@ struct GridCell {
     
     int bestImageIdx;       
     double bestClearRatio;  
+    std::vector<int> backgroundIndices;
 };
 
 class AdaptiveGridManager {

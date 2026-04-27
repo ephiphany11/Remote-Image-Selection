@@ -244,6 +244,56 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
             fallbackCount++;
         }
     }
+    int stackTriggerCount = 0;
+
+    for (auto& grid : grids) {
+        if (!grid.isTarget || !grid.isCovered) continue;
+
+        // 极速通道 (Fast Path)：如果顶层影像覆盖率已经达到 99%，直接跳过，保持单图层
+        if (grid.bestClearRatio >= 0.95) continue;
+
+        // 堆叠通道 (Fallback Path)：主影像覆盖不足，寻找备用影像打底
+        stackTriggerCount++;
+        OGRPolygon* gridPoly = createGridPoly(grid);
+        std::vector<std::pair<int, double>> bgCandidates;
+
+        // 遍历所有候选影像，找出能覆盖该网格的其他影像
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if ((int)i == grid.bestImageIdx) continue; // 排除已经在顶层的自己
+
+            const auto& img = candidates[i];
+            if (!img.footprint || !img.footprint->Intersects(gridPoly)) continue;
+
+            double localClear = calcLocalClear(grid, img);
+            
+            // 门槛：作为底层补洞的影像，必须有一定有效面积，太低了徒增 IO 开销
+            if (localClear > 0.4) {
+                bgCandidates.push_back({(int)i, localClear});
+            }
+        }
+        delete gridPoly;
+
+        // 贪心排序：对于补洞影像，时间一致性不重要了，纯看能提供多大的覆盖面积
+        std::sort(bgCandidates.begin(), bgCandidates.end(), 
+            [](const std::pair<int, double>& a, const std::pair<int, double>& b){
+                return a.second > b.second; // 降序
+            });
+
+        // 抽取候选影像填入背景队列
+        double estimatedCoverage = grid.bestClearRatio;
+        for (const auto& bg : bgCandidates) {
+            if (estimatedCoverage >= 1.0) break; 
+            
+            grid.backgroundIndices.push_back(bg.first);
+            estimatedCoverage += (bg.second * 0.5); 
+
+            // 工程硬约束：不管洞有没有补完，背景最多只允许垫 2 层，加上顶层一共 3 层。
+            // 绝不能无休止地加图层，否则 VRT 解析会把内存跑崩
+            if (grid.backgroundIndices.size() >= 2) break; 
+        }
+    }
+
+    SuperDebug::Info("补洞策略执行完毕，触发多图层堆叠的网格数: {}", stackTriggerCount);
 }
 
 }
