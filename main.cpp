@@ -68,7 +68,7 @@ int main(int argc, char* argv[]) {
         gridManager.ExportGridToShapefile(outDir + "/grid_result.shp", candidates);
 
         SuperDebug::Info("\n=== 第四步：执行大图匀色与镶嵌 ===");
-        // 【修改点 3】：将捕获到的底图路径传入 Build 接口
+        // 将捕获到的底图路径传入 Build 接口
         MosaicBuilder::Build(gridManager.GetMutableGrids(), candidates, outDir + "/shandong.tif", refBaseMap);
     }
 

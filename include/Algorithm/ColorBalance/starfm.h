@@ -36,46 +36,58 @@ void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_i
         size_t total_pixels = (size_t)img_width * img_height * process_bands;
         size_t pixels_per_band = (size_t)img_width * img_height;
         
-        // 112核并发全开
-        #pragma omp parallel for
-        for (size_t i = 0; i < total_pixels; ++i) {
-            
-            // 【新增】：根据 1D 索引反推当前像素的 2D 物理坐标 (完美兼容 BSQ 内存排列)
-            size_t pixel_index = i % pixels_per_band;
-            int y = pixel_index / img_width;
-            int x = pixel_index % img_width;
+       #pragma omp parallel for
+       for (size_t i = 0; i < total_pixels; ++i) {
+    
+       size_t pixel_index = i % pixels_per_band;
+       int y = pixel_index / img_width;
+       int x = pixel_index % img_width;
 
-            double h1 = (double)reference_img[i];
-            double l1 = (double)coarse_img1[i];
-            double l2 = (double)coarse_img2[i];
+       // 【修复核心】：进行跨波段的真实 NoData 判定
+       // 只有当该物理坐标(x, y)在所有参与的波段上均为 0 时，才认为是无效黑边
+       bool is_nodata_h1 = true;
+       bool is_nodata_l2 = true;
+       for (int b = 0; b < process_bands; ++b) {
+          size_t check_idx = b * pixels_per_band + pixel_index; // BSQ 内存布局下的跨波段索引
+          if (reference_img[check_idx] != 0) is_nodata_h1 = false;
+          if (coarse_img2[check_idx] != 0) is_nodata_l2 = false;
+          }
 
-            if (h1 == 0.0 || l2 == 0.0) {
-                result_img[i] = 0;
-                continue;
-            }
+          // 如果源图或底图在该像素处真的是无效黑边，则直接赋 0 并跳过
+          if (is_nodata_h1 || is_nodata_l2) {
+          result_img[i] = 0;
+          continue;
+          }
 
-            // 【核心数学逻辑：边缘距离感知】
-            // 计算当前像素到上、下、左、右四条绝对边缘的最短物理距离
-            int dist_x = std::min(x, img_width - 1 - x);
-            int dist_y = std::min(y, img_height - 1 - y);
-            int min_dist = std::min(dist_x, dist_y);
+          double h1 = (double)reference_img[i];
+          double l1 = (double)coarse_img1[i];
+          double l2 = (double)coarse_img2[i];
 
-            // 【核心缝隙消除技术：边缘频域羽化】
-            int fade_pixels = 30; // 设定 30 个像素（约 300 米）的羽化过渡区
-            double current_gain = 1.0; 
-             
-            if (min_dist < fade_pixels) {
-             current_gain = 1.0 * ((double)min_dist / fade_pixels);
-             }
-            // 执行衰减融合：边缘处 current_gain 趋近于 0，(h1 - l1) 被消弭，像素平滑退化为绝对无缝的大底图 l2
-            double val = l2 + (h1 - l1) * current_gain;
-            
-            if (val > 255.0) val = 255.0;
-            if (val <= 0.0) val = 1.0; // 严防 0 值撞车产生透明漏缝
-            
-            result_img[i] = (T)val;
-        }
+          // 【核心数学逻辑：边缘距离感知】
+          int dist_x = std::min(x, img_width - 1 - x);
+          int dist_y = std::min(y, img_height - 1 - y);
+          int min_dist = std::min(dist_x, dist_y);
+
+          // 【核心缝隙消除技术：边缘频域羽化】
+          int fade_pixels = 30; 
+          double current_gain = 1.0; 
+          if (min_dist < fade_pixels) 
+          {
+          current_gain = 1.0 * ((double)min_dist / fade_pixels);
+          }
+    
+           // 执行衰减融合
+           double texture_boost = 1.2; 
+    
+           // 执行衰减融合，并将高频细节乘以 texture_boost
+           double val = l2 + (h1 - l1) * current_gain * texture_boost;
+    
+           if (val > 255.0) val = 255.0;
+           if (val <= 0.0) val = 1.0; 
+    
+           result_img[i] = (T)val;
     }
+}
     bool ProcessFullImage(const string& reference_path, const string& coarse_path1,
                           const string& coarse_path2, const string& output_path) {
         

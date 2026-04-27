@@ -1,170 +1,180 @@
 #include <gdal_priv.h>
+#include <opencv2/opencv.hpp>
 #include <iostream>
-#include <cmath>
-#include <omp.h> // 引入 OpenMP
-#include "Algorithm/ColorBalance/tools.h"
+#include <string>
+#include <vector>
+// 如果你的 tools.h 里有需要的宏或辅助函数，可以保留包含
+// #include "Algorithm/ColorBalance/tools.h" 
 
 using namespace std;
+using namespace cv;
 
+// ==============================================================================
+// 核心统计算法：带掩膜(Mask)的局部均值与标准差计算 —— 归一化卷积
+// 目的：在 O(1) 复杂度下求取局部统计量，且绝对排除 NoData (0值) 的污染
+// ==============================================================================
+static void computeMaskedLocalStats(const Mat& input, const Mat& mask, Mat& meanMap, Mat& stdMap, int winSize) {
+    // 1. 计算局部有效权重总和: Sum(Mask)
+    Mat maskSum;
+    // BORDER_REFLECT 保证在瓦片边缘时，统计窗口会镜像读取内部数据，避免边缘发黑
+    blur(mask, maskSum, Size(winSize, winSize), Point(-1, -1), BORDER_REFLECT);
+    
+    // 防止除以 0：将完全没有有效值的区域权重设为一个极小值
+    max(maskSum, 0.0001f, maskSum); 
+
+    // 2. 计算局部有效均值: E(X) = Sum(Input * Mask) / Sum(Mask)
+    Mat maskedInput = input.mul(mask);
+    Mat inputSum;
+    blur(maskedInput, inputSum, Size(winSize, winSize), Point(-1, -1), BORDER_REFLECT);
+    meanMap = inputSum / maskSum; 
+
+    // 3. 计算局部有效平方的均值: E(X^2) = Sum(Input^2 * Mask) / Sum(Mask)
+    Mat inputSq = input.mul(input);
+    Mat maskedInputSq = inputSq.mul(mask);
+    Mat inputSqSum;
+    blur(maskedInputSq, inputSqSum, Size(winSize, winSize), Point(-1, -1), BORDER_REFLECT);
+    Mat meanSqMap = inputSqSum / maskSum;
+
+    // 4. 计算方差 V = E(X^2) - [E(X)]^2 并开根号
+    Mat meanMapSq;
+    multiply(meanMap, meanMap, meanMapSq);
+    Mat varMap = meanSqMap - meanMapSq;
+    
+    // 防止浮点误差出现极小负数，导致 sqrt 崩溃
+    max(varMap, 0.0f, varMap); 
+    sqrt(varMap, stdMap);
+}
+
+// ==============================================================================
+// 主调函数：执行自适应局部 Wallis 匀色
+// ==============================================================================
 int colorbalance_image2image_RGB(string RootPath1, string RootPath2, string RootPath3) {
-    // 根据论文逻辑：
-    // RootPath1: 参考底图 (提供结构和目标尺度)
-    // RootPath2: 源高分影像 (提供要保留的原始色彩)
-    string refStrPath = RootPath1; 
-    string srcColorPath = RootPath2; 
-    string outPath = RootPath3;
+    // RootPath1: L_t2 参考底图 (提供低频结构)
+    // RootPath2: H_t1 源高分影像 (提供色彩和高频细节)
+    
+    GDALDataset* dsRefStruct = (GDALDataset*)GDALOpen(RootPath1.c_str(), GA_ReadOnly);
+    GDALDataset* dsSrcColor  = (GDALDataset*)GDALOpen(RootPath2.c_str(), GA_ReadOnly);
 
-    GDALDataset* dsRefStruct = (GDALDataset*)GDALOpen(refStrPath.c_str(), GA_ReadOnly);
-    GDALDataset* dsSrcColor = (GDALDataset*)GDALOpen(srcColorPath.c_str(), GA_ReadOnly);
-
-    if (!dsRefStruct || !dsSrcColor) return -1;
+    if (!dsRefStruct || !dsSrcColor) {
+        cerr << "Error: 无法打开输入影像！" << endl;
+        return -1;
+    }
 
     int width = dsRefStruct->GetRasterXSize();
     int height = dsRefStruct->GetRasterYSize();
-    int bands = dsRefStruct->GetRasterCount();
-    GDALDataType deepth = dsRefStruct->GetRasterBand(1)->GetRasterDataType();
+    int bands = dsRefStruct->GetRasterCount(); // 通常为 3 或 4
+    GDALDataType depth = dsRefStruct->GetRasterBand(1)->GetRasterDataType();
 
-    int batchsize = 1024;
-    int nxNum = (width - 1) / batchsize + 1; 
-    int nyNum = (height - 1) / batchsize + 1; 
+    // 1. 将数据读入 OpenCV 矩阵 (按波段拆分存入 vector)
+    vector<Mat> channelsRef(bands), channelsSrc(bands), channelsOut(bands);
+    
+    for (int b = 1; b <= bands; ++b) {
+        channelsRef[b-1] = Mat(height, width, CV_8UC1);
+        channelsSrc[b-1] = Mat(height, width, CV_8UC1);
+        channelsOut[b-1] = Mat(height, width, CV_8UC1);
+        
+        dsRefStruct->GetRasterBand(b)->RasterIO(GF_Read, 0, 0, width, height, channelsRef[b-1].data, width, height, GDT_Byte, 0, 0);
+        dsSrcColor->GetRasterBand(b)->RasterIO(GF_Read, 0, 0, width, height, channelsSrc[b-1].data, width, height, GDT_Byte, 0, 0);
+    }
 
-    GByte* pScanRef = new GByte[batchsize * batchsize * bands];
-    GByte* pScanSrc = new GByte[batchsize * batchsize * bands];
+    // 2. 生成 NoData 掩膜 (Mask) 
+    // 逻辑：如果 RGB 三个通道都为 0，则认为是 NoData (Mask = 0)，否则为有效区 (Mask = 1)
+    Mat maskRef = Mat::zeros(height, width, CV_32FC1);
+    Mat maskSrc = Mat::zeros(height, width, CV_32FC1);
 
-    int valid_pixels = 0;
-    double B_mean_ref = 0, G_mean_ref = 0, R_mean_ref = 0;
-    double B_mean_src = 0, G_mean_src = 0, R_mean_src = 0;
+    for (int y = 0; y < height; ++y) {
+        uchar* pB_ref = channelsRef[0].ptr<uchar>(y); // 假设波段1是B
+        uchar* pG_ref = channelsRef[1].ptr<uchar>(y); // 假设波段2是G
+        uchar* pR_ref = channelsRef[2].ptr<uchar>(y); // 假设波段3是R
+        float* pM_ref = maskRef.ptr<float>(y);
 
-    // =====================================================================
-    // 第一遍：严格在【绝对交集】区域内求均值，彻底消灭空间统计错位
-    // =====================================================================
-    for (int nYI = 0; nYI < nyNum; nYI++) {
-        for (int nXI = 0; nXI < nxNum; nXI++) {
-            int pafsizex = (nXI == nxNum - 1) ? (width - 1) % batchsize + 1 : batchsize;
-            int pafsizey = (nYI == nyNum - 1) ? (height - 1) % batchsize + 1 : batchsize;
+        uchar* pB_src = channelsSrc[0].ptr<uchar>(y);
+        uchar* pG_src = channelsSrc[1].ptr<uchar>(y);
+        uchar* pR_src = channelsSrc[2].ptr<uchar>(y);
+        float* pM_src = maskSrc.ptr<float>(y);
 
-            dsRefStruct->RasterIO(GF_Read, nXI * batchsize, nYI * batchsize, pafsizex, pafsizey, pScanRef, pafsizex, pafsizey, GDT_Byte, bands, nullptr, bands, pafsizex * bands, 1);
-            dsSrcColor->RasterIO(GF_Read, nXI * batchsize, nYI * batchsize, pafsizex, pafsizey, pScanSrc, pafsizex, pafsizey, GDT_Byte, bands, nullptr, bands, pafsizex * bands, 1);
+        for (int x = 0; x < width; ++x) {
+            if (pB_ref[x] != 0 || pG_ref[x] != 0 || pR_ref[x] != 0) pM_ref[x] = 1.0f;
+            if (pB_src[x] != 0 || pG_src[x] != 0 || pR_src[x] != 0) pM_src[x] = 1.0f;
+        }
+    }
 
-            // 限制 40 线程，并使用 reduction 防止多线程累加时产生数据竞争
-            #pragma omp parallel for num_threads(40) reduction(+:valid_pixels, B_mean_ref, G_mean_ref, R_mean_ref, B_mean_src, G_mean_src, R_mean_src)
-            for (int i = 0; i < pafsizex * pafsizey; i++) {
-                int offset = i * bands;
-                // 必须保证两张图在当前像元都是非 0 真实数据，才计入统计池
-                if ((pScanRef[offset] != 0 || pScanRef[offset+1] != 0 || pScanRef[offset+2] != 0) &&
-                    (pScanSrc[offset] != 0 || pScanSrc[offset+1] != 0 || pScanSrc[offset+2] != 0)) {
-                    
-                    valid_pixels++;
-                    B_mean_ref += pScanRef[offset + 2];
-                    G_mean_ref += pScanRef[offset + 1];
-                    R_mean_ref += pScanRef[offset];
+    // 3. 执行局部 Wallis 滤波
+    int winSize = 301; // 建议值：101 ~ 301 的奇数。窗口越大，宏观色调越平滑；窗口越小，局部对比度越强。
 
-                    B_mean_src += pScanSrc[offset + 2];
-                    G_mean_src += pScanSrc[offset + 1];
-                    R_mean_src += pScanSrc[offset];
+    for (int c = 0; c < bands; ++c) {
+        // 如果是 Alpha 波段 (第4波段)，直接透传底图的 Alpha，不参与匀色
+        if (c == 3) {
+            channelsRef[c].copyTo(channelsOut[c]);
+            continue;
+        }
+
+        // 转为 32 位浮点型以保证精度
+        Mat floatRef, floatSrc;
+        channelsRef[c].convertTo(floatRef, CV_32FC1);
+        channelsSrc[c].convertTo(floatSrc, CV_32FC1);
+
+        Mat meanRef, stdRef, meanSrc, stdSrc;
+
+        // 计算局部统计量
+        computeMaskedLocalStats(floatRef, maskRef, meanRef, stdRef, winSize);
+        computeMaskedLocalStats(floatSrc, maskSrc, meanSrc, stdSrc, winSize);
+
+        // 计算增益 Gain = Std_Src / Std_Ref
+        Mat gain;
+        // 加上 0.01 防止纯色区域(方差为0)时出现除以 0 导致的 NaN
+        divide(stdSrc, stdRef + 0.01f, gain); 
+        
+        // 【工程关键点】限制极端增益。防止局部噪点在对比度拉伸时爆炸
+        // 通常增益限制在 0.3 到 3.0 之间
+        min(gain, 3.0f, gain); 
+        max(gain, 0.3f, gain);
+
+        // 核心 Wallis 映射公式：Result = (Ref - Mean_Ref) * Gain + Mean_Src
+        Mat diff = floatRef - meanRef;
+        Mat result = diff.mul(gain) + meanSrc;
+
+        // 还原 NoData 区域并截断溢出值
+        for (int y = 0; y < height; ++y) {
+            float* pRes = result.ptr<float>(y);
+            float* pM = maskRef.ptr<float>(y); // 结果的有效区由结构图(Ref)决定
+            uchar* pOut = channelsOut[c].ptr<uchar>(y);
+            
+            for (int x = 0; x < width; ++x) {
+                if (pM[x] == 0.0f) {
+                    pOut[x] = 0; // NoData 区域置 0
+                } else {
+                    float val = pRes[x];
+                    if (val > 255.0f) val = 255.0f;
+                    if (val < 0.0f) val = 0.0f;
+                    pOut[x] = (uchar)val;
                 }
             }
         }
     }
 
-    if (valid_pixels > 0) {
-        B_mean_ref /= valid_pixels; G_mean_ref /= valid_pixels; R_mean_ref /= valid_pixels;
-        B_mean_src /= valid_pixels; G_mean_src /= valid_pixels; R_mean_src /= valid_pixels;
-    }
-
-    // =====================================================================
-    // 第二遍：利用绝对交集的均值，求解方差
-    // =====================================================================
-    double B_std_ref = 0, G_std_ref = 0, R_std_ref = 0;
-    double B_std_src = 0, G_std_src = 0, R_std_src = 0;
-
-    for (int nYI = 0; nYI < nyNum; nYI++) {
-        for (int nXI = 0; nXI < nxNum; nXI++) {
-            int pafsizex = (nXI == nxNum - 1) ? (width - 1) % batchsize + 1 : batchsize;
-            int pafsizey = (nYI == nyNum - 1) ? (height - 1) % batchsize + 1 : batchsize;
-
-            dsRefStruct->RasterIO(GF_Read, nXI * batchsize, nYI * batchsize, pafsizex, pafsizey, pScanRef, pafsizex, pafsizey, GDT_Byte, bands, nullptr, bands, pafsizex * bands, 1);
-            dsSrcColor->RasterIO(GF_Read, nXI * batchsize, nYI * batchsize, pafsizex, pafsizey, pScanSrc, pafsizex, pafsizey, GDT_Byte, bands, nullptr, bands, pafsizex * bands, 1);
-
-            // 同样限制 40 线程，加入方差累加的 reduction
-            #pragma omp parallel for num_threads(40) reduction(+:B_std_ref, G_std_ref, R_std_ref, B_std_src, G_std_src, R_std_src)
-            for (int i = 0; i < pafsizex * pafsizey; i++) {
-                int offset = i * bands;
-                if ((pScanRef[offset] != 0 || pScanRef[offset+1] != 0 || pScanRef[offset+2] != 0) &&
-                    (pScanSrc[offset] != 0 || pScanSrc[offset+1] != 0 || pScanSrc[offset+2] != 0)) {
-                    
-                    B_std_ref += pow(pScanRef[offset + 2] - B_mean_ref, 2);
-                    G_std_ref += pow(pScanRef[offset + 1] - G_mean_ref, 2);
-                    R_std_ref += pow(pScanRef[offset] - R_mean_ref, 2);
-
-                    B_std_src += pow(pScanSrc[offset + 2] - B_mean_src, 2);
-                    G_std_src += pow(pScanSrc[offset + 1] - G_mean_src, 2);
-                    R_std_src += pow(pScanSrc[offset] - R_mean_src, 2);
-                }
-            }
-        }
-    }
-
-    if (valid_pixels > 0) {
-        B_std_ref = sqrt(B_std_ref / valid_pixels); G_std_ref = sqrt(G_std_ref / valid_pixels); R_std_ref = sqrt(R_std_ref / valid_pixels);
-        B_std_src = sqrt(B_std_src / valid_pixels); G_std_src = sqrt(G_std_src / valid_pixels); R_std_src = sqrt(R_std_src / valid_pixels);
-    }
-
-    // =====================================================================
-    // 第三遍：计算统一增益，重构并写入结果
-    // =====================================================================
+    // 4. 将结果写入输出文件
     GDALDriver* pDriver = GetGDALDriverManager()->GetDriverByName("GTIFF");
-    GDALDataset* dataset_out = pDriver->Create(outPath.c_str(), width, height, bands, deepth, NULL);
-    if (dataset_out) {
+    GDALDataset* datasetOut = pDriver->Create(RootPath3.c_str(), width, height, bands, depth, NULL);
+    
+    if (datasetOut) {
         double adfGeoTransform[6];
-        if (dsRefStruct->GetGeoTransform(adfGeoTransform) == CE_None) dataset_out->SetGeoTransform(adfGeoTransform);
-        dataset_out->SetProjection(dsRefStruct->GetProjectionRef());
-    }
-
-    // 计算统一且受限的增益，防止高光爆炸和色彩扭曲
-    double gain_b = (B_std_ref < 1e-5) ? 1.0 : (B_std_src / B_std_ref);
-    double gain_g = (G_std_ref < 1e-5) ? 1.0 : (G_std_src / G_std_ref);
-    double gain_r = (R_std_ref < 1e-5) ? 1.0 : (R_std_src / R_std_ref);
-    double unified_gain = (gain_b + gain_g + gain_r) / 3.0;
-
-    if (unified_gain > 2.5) unified_gain = 2.5;
-    if (unified_gain < 0.4) unified_gain = 0.4;
-
-    for (int nYI = 0; nYI < nyNum; nYI++) {
-        for (int nXI = 0; nXI < nxNum; nXI++) {
-            int pafsizex = (nXI == nxNum - 1) ? (width - 1) % batchsize + 1 : batchsize;
-            int pafsizey = (nYI == nyNum - 1) ? (height - 1) % batchsize + 1 : batchsize;
-
-            dsRefStruct->RasterIO(GF_Read, nXI * batchsize, nYI * batchsize, pafsizex, pafsizey, pScanRef, pafsizex, pafsizey, GDT_Byte, bands, nullptr, bands, pafsizex * bands, 1);
-
-            // 第三遍是独立写入，没有数据竞争问题，直接开 40 线程并发算
-            #pragma omp parallel for num_threads(40)
-            for (int i = 0; i < pafsizex * pafsizey; i++) {
-                int offset = i * bands;
-                if (pScanRef[offset] != 0 || pScanRef[offset+1] != 0 || pScanRef[offset+2] != 0) {
-                    
-                    float b_val = (float)((pScanRef[offset + 2] - B_mean_ref) * unified_gain + B_mean_src);
-                    float g_val = (float)((pScanRef[offset + 1] - G_mean_ref) * unified_gain + G_mean_src);
-                    float r_val = (float)((pScanRef[offset] - R_mean_ref) * unified_gain + R_mean_src);
-
-                    Threshold_processing(&b_val);
-                    Threshold_processing(&g_val);
-                    Threshold_processing(&r_val);
-
-                    pScanRef[offset + 2] = (GByte)b_val;
-                    pScanRef[offset + 1] = (GByte)g_val;
-                    pScanRef[offset] = (GByte)r_val;
-                }
-            }
-            dataset_out->RasterIO(GF_Write, nXI * batchsize, nYI * batchsize, pafsizex, pafsizey, pScanRef, pafsizex, pafsizey, GDT_Byte, bands, nullptr, bands, pafsizex * bands, 1);
+        if (dsRefStruct->GetGeoTransform(adfGeoTransform) == CE_None) {
+            datasetOut->SetGeoTransform(adfGeoTransform);
         }
+        datasetOut->SetProjection(dsRefStruct->GetProjectionRef());
+
+        for (int b = 1; b <= bands; ++b) {
+            datasetOut->GetRasterBand(b)->RasterIO(GF_Write, 0, 0, width, height, channelsOut[b-1].data, width, height, GDT_Byte, 0, 0);
+        }
+    } else {
+        cerr << "Error: 无法创建输出文件！" << endl;
     }
 
-    GDALClose((GDALDatasetH)dsRefStruct);
-    GDALClose((GDALDatasetH)dsSrcColor);
-    GDALClose((GDALDatasetH)dataset_out);
-    delete[] pScanRef;
-    delete[] pScanSrc;
+    // 5. 释放资源
+    GDALClose(dsRefStruct);
+    GDALClose(dsSrcColor);
+    if(datasetOut) GDALClose(datasetOut);
 
     return 0;
 }
