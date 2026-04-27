@@ -45,6 +45,9 @@ static void computeMaskedLocalStats(const Mat& input, const Mat& mask, Mat& mean
     sqrt(varMap, stdMap);
 }
 
+// ==============================================================================
+// 主调函数：执行自适应局部 Wallis 匀色
+// ==============================================================================
 int colorbalance_image2image_RGB(string RootPath1, string RootPath2, string RootPath3) {
     // RootPath1: L_t2 参考底图 (提供低频结构)
     // RootPath2: H_t1 源高分影像 (提供色彩和高频细节)
@@ -97,7 +100,7 @@ int colorbalance_image2image_RGB(string RootPath1, string RootPath2, string Root
     }
 
     // 3. 执行局部 Wallis 滤波
-    int winSize = 501; // 建议值：101 ~ 301 的奇数。窗口越大，宏观色调越平滑；窗口越小，局部对比度越强。
+    int winSize = 101; // 建议值：101 ~ 301 的奇数。窗口越大，宏观色调越平滑；窗口越小，局部对比度越强。
 
     for (int c = 0; c < bands; ++c) {
         // 如果是 Alpha 波段 (第4波段)，直接透传底图的 Alpha，不参与匀色

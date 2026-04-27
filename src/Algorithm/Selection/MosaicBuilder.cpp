@@ -80,161 +80,139 @@ bool MosaicBuilder::DirectMosaic(const std::vector<std::string>& tileTiffs, cons
 }
 
 // ==============================================================================
-// 主调度函数改造：引入 二次 Warp 严格裁剪逻辑与多层透视补洞
+// 主调度函数改造：引入 二次 Warp 严格裁剪逻辑
 // ==============================================================================
 bool MosaicBuilder::Build(const std::vector<GridCell>& grids, 
                           const std::vector<ImageMetadata>& candidates, 
                           const std::string& outTiffPath,
                           const std::string& refBaseMapPath) {
     
-    std::map<int, std::vector<const GridCell*>> primaryImageToGrids;
-    std::map<int, std::vector<const GridCell*>> backgroundImageToGrids;
-
-    // 1. 遍历网格，将主图和备胎图分别归档
+    std::map<int, std::vector<const GridCell*>> imageToGrids;
     for (const auto& g : grids) {
-        if (g.isTarget && g.isCovered) {
-            // 归档主图
-            if (g.bestImageIdx >= 0) {
-                primaryImageToGrids[g.bestImageIdx].push_back(&g);
-            }
-            // 归档备胎图
-            for (int bgIdx : g.backgroundIndices) {
-                backgroundImageToGrids[bgIdx].push_back(&g);
-            }
+        if (g.isTarget && g.isCovered && g.bestImageIdx >= 0) {
+            imageToGrids[g.bestImageIdx].push_back(&g);
         }
     }
 
-    if (primaryImageToGrids.empty()) return false;
+    if (imageToGrids.empty()) return false;
+    SuperDebug::Info("开始生成镶嵌切片，参与影像总数: {}...", imageToGrids.size());
+
     std::vector<std::string> finalStrictTiffs; // 存放最终严格裁剪后的瓦片路径
 
-    // ==========================================================================
-    // 【核心改造】：使用 Lambda 表达式封装重复的抠图和匀色逻辑
-    //  注意捕获外部变量：candidates, outTiffPath, refBaseMapPath, finalStrictTiffs
-    // ==========================================================================
-    auto ProcessBatch = [&](const std::map<int, std::vector<const GridCell*>>& imageMap, const std::string& batchName) {
-        if (imageMap.empty()) return;
-        SuperDebug::Info(">> 开始处理 [{}] 切片，涉及影像数: {}", batchName, imageMap.size());
+    for (const auto& pair : imageToGrids) {
+        int imgIdx = pair.first;
+        const auto& gridList = pair.second;
+        
+        std::string tciPath = FindTciImage(candidates[imgIdx].filePath);
+        if(tciPath.empty()) continue;
 
-        for (const auto& pair : imageMap) {
-            int imgIdx = pair.first;
-            const auto& gridList = pair.second;
-            
-            std::string tciPath = FindTciImage(candidates[imgIdx].filePath);
-            if(tciPath.empty()) continue;
+        // ---------------------------------------------------------
+        // 步骤 1: 构造两套 GeoJSON 内存矢量 (Expand带缓冲 vs Strict无缓冲)
+        // ---------------------------------------------------------
+        std::string memExpandPath = "/vsimem/cutline_expand_" + std::to_string(imgIdx) + ".geojson";
+        std::string memStrictPath = "/vsimem/cutline_strict_" + std::to_string(imgIdx) + ".geojson";
+        
+        GDALDriver* pMemDriver = GetGDALDriverManager()->GetDriverByName("GeoJSON");
+        GDALDataset* pExpandDS = pMemDriver->Create(memExpandPath.c_str(), 0, 0, 0, GDT_Unknown, nullptr);
+        GDALDataset* pStrictDS = pMemDriver->Create(memStrictPath.c_str(), 0, 0, 0, GDT_Unknown, nullptr);
+        
+        OGRSpatialReference srsWgs84;
+        srsWgs84.importFromEPSG(4326);
+        srsWgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+        
+        OGRLayer* pLayerExpand = pExpandDS->CreateLayer("cutline_expand", &srsWgs84, wkbPolygon, nullptr);
+        OGRLayer* pLayerStrict = pStrictDS->CreateLayer("cutline_strict", &srsWgs84, wkbPolygon, nullptr);
 
-            // ---------------------------------------------------------
-            // 步骤 1: 构造两套 GeoJSON 内存矢量 (Expand带缓冲 vs Strict无缓冲)
-            // ---------------------------------------------------------
-            std::string memExpandPath = "/vsimem/cutline_expand_" + std::to_string(imgIdx) + ".geojson";
-            std::string memStrictPath = "/vsimem/cutline_strict_" + std::to_string(imgIdx) + ".geojson";
-            
-            GDALDriver* pMemDriver = GetGDALDriverManager()->GetDriverByName("GeoJSON");
-            GDALDataset* pExpandDS = pMemDriver->Create(memExpandPath.c_str(), 0, 0, 0, GDT_Unknown, nullptr);
-            GDALDataset* pStrictDS = pMemDriver->Create(memStrictPath.c_str(), 0, 0, 0, GDT_Unknown, nullptr);
-            
-            OGRSpatialReference srsWgs84;
-            srsWgs84.importFromEPSG(4326);
-            srsWgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-            
-            OGRLayer* pLayerExpand = pExpandDS->CreateLayer("cutline_expand", &srsWgs84, wkbPolygon, nullptr);
-            OGRLayer* pLayerStrict = pStrictDS->CreateLayer("cutline_strict", &srsWgs84, wkbPolygon, nullptr);
+        for (const auto* g : gridList) {
+            // [带缓冲区的多边形 (用于匀色滤波)]
+            double expand = 0.005; 
+            OGRFeature* featExpand = OGRFeature::CreateFeature(pLayerExpand->GetLayerDefn());
+            OGRLinearRing ringExpand;
+            ringExpand.addPoint(g->minX - expand, g->maxY + expand);
+            ringExpand.addPoint(g->maxX + expand, g->maxY + expand);
+            ringExpand.addPoint(g->maxX + expand, g->minY - expand);
+            ringExpand.addPoint(g->minX - expand, g->minY - expand);
+            ringExpand.addPoint(g->minX - expand, g->maxY + expand);
+            OGRPolygon polyExpand; polyExpand.addRing(&ringExpand);
+            featExpand->SetGeometry(&polyExpand);
+            pLayerExpand->CreateFeature(featExpand);
+            OGRFeature::DestroyFeature(featExpand);
 
-            for (const auto* g : gridList) {
-                // [带缓冲区的多边形 (用于匀色滤波)]
-                double expand = 0.025; 
-                OGRFeature* featExpand = OGRFeature::CreateFeature(pLayerExpand->GetLayerDefn());
-                OGRLinearRing ringExpand;
-                ringExpand.addPoint(g->minX - expand, g->maxY + expand);
-                ringExpand.addPoint(g->maxX + expand, g->maxY + expand);
-                ringExpand.addPoint(g->maxX + expand, g->minY - expand);
-                ringExpand.addPoint(g->minX - expand, g->minY - expand);
-                ringExpand.addPoint(g->minX - expand, g->maxY + expand);
-                OGRPolygon polyExpand; polyExpand.addRing(&ringExpand);
-                featExpand->SetGeometry(&polyExpand);
-                pLayerExpand->CreateFeature(featExpand);
-                OGRFeature::DestroyFeature(featExpand);
-
-                // [无缓冲区的严格多边形 (用于最终切掉畸变边)]
-                OGRFeature* featStrict = OGRFeature::CreateFeature(pLayerStrict->GetLayerDefn());
-                OGRLinearRing ringStrict;
-                ringStrict.addPoint(g->minX, g->maxY);
-                ringStrict.addPoint(g->maxX, g->maxY);
-                ringStrict.addPoint(g->maxX, g->minY);
-                ringStrict.addPoint(g->minX, g->minY);
-                ringStrict.addPoint(g->minX, g->maxY);
-                OGRPolygon polyStrict; polyStrict.addRing(&ringStrict);
-                featStrict->SetGeometry(&polyStrict);
-                pLayerStrict->CreateFeature(featStrict);
-                OGRFeature::DestroyFeature(featStrict);
-            }
-            GDALClose(pExpandDS);
-            GDALClose(pStrictDS);
-
-            // ---------------------------------------------------------
-            // 步骤 2: 第一次 Warp 抠图 (带缓冲区 Expand)
-            // ---------------------------------------------------------
-            std::string tempExpandTiff = fs::path(outTiffPath).parent_path().string() + "/tmp_expand_" + std::to_string(imgIdx) + ".tif";
-            GDALDatasetH hSrcDS = GDALOpen(tciPath.c_str(), GA_ReadOnly);
-
-            const char* warpOptsExpand[] = {
-                "-cutline", memExpandPath.c_str(), "-crop_to_cutline", 
-                "-t_srs", "EPSG:4326", "-tr", "0.0001", "0.0001", "-tap", "-r", "near",
-                "-srcnodata", "0 0 0", "-dstnodata", "0 0 0",
-                "-of", "GTiff", "-co", "COMPRESS=LZW",
-                "-wo", "NUM_THREADS=ALL_CPUS", nullptr
-            };
-            GDALWarpAppOptions* psWarpOptsExpand = GDALWarpAppOptionsNew((char**)warpOptsExpand, nullptr);
-            GDALDatasetH hExpandDS = GDALWarp(tempExpandTiff.c_str(), nullptr, 1, &hSrcDS, psWarpOptsExpand, nullptr);
-            GDALWarpAppOptionsFree(psWarpOptsExpand);
-            GDALClose(hSrcDS);
-            if (hExpandDS) GDALClose(hExpandDS);
-
-            // ---------------------------------------------------------
-            // 步骤 3: 匀色算法 (在这个带缓冲区的 TIFF 上进行)
-            // ---------------------------------------------------------
-            SuperDebug::Info(">> 正在对源影像 {} 覆盖的网格区进行匀色...", imgIdx);
-            std::string balancedExpandTiff = fs::path(outTiffPath).parent_path().string() + "/tmp_balanced_" + std::to_string(imgIdx) + ".tif";
-            
-            bool isBalanced = RSPIP::Algorithm::ColorBalance::TileColorBalancer::ProcessTile(tempExpandTiff, refBaseMapPath, balancedExpandTiff);
-            std::string pathForStrictWarp = isBalanced ? balancedExpandTiff : tempExpandTiff;
-
-            // ---------------------------------------------------------
-            // 步骤 4: 第二次 Warp 抠图 (严格裁剪，把带有滤波畸变的缓冲区切掉)
-            // ---------------------------------------------------------
-            std::string finalStrictTiff = fs::path(outTiffPath).parent_path().string() + "/tmp_strict_" + std::to_string(imgIdx) + ".tif";
-            
-            GDALDatasetH hBalancedDS = GDALOpen(pathForStrictWarp.c_str(), GA_ReadOnly);
-            const char* warpOptsStrict[] = {
-                "-cutline", memStrictPath.c_str(), "-crop_to_cutline", 
-                "-tr", "0.0001", "0.0001", "-tap",
-                "-srcnodata", "0 0 0", "-dstnodata", "0 0 0",
-                "-of", "GTiff", "-co", "COMPRESS=LZW",
-                "-wo", "NUM_THREADS=ALL_CPUS", nullptr
-            };
-            GDALWarpAppOptions* psWarpOptsStrict = GDALWarpAppOptionsNew((char**)warpOptsStrict, nullptr);
-            GDALDatasetH hStrictDS = GDALWarp(finalStrictTiff.c_str(), nullptr, 1, &hBalancedDS, psWarpOptsStrict, nullptr);
-            GDALWarpAppOptionsFree(psWarpOptsStrict);
-            
-            if (hBalancedDS) GDALClose(hBalancedDS);
-            if (hStrictDS) GDALClose(hStrictDS);
-
-            // 【关键点】：将生成的切片路径加入队列
-            finalStrictTiffs.push_back(finalStrictTiff);
-
-            // ---------------------------------------------------------
-            // 步骤 5: 销毁当前循环的中间缓冲文件
-            // ---------------------------------------------------------
-            VSIUnlink(memExpandPath.c_str()); 
-            VSIUnlink(memStrictPath.c_str());
-            std::error_code ec;
-            fs::remove(tempExpandTiff, ec);
-            if (isBalanced) fs::remove(balancedExpandTiff, ec);
+            // [无缓冲区的严格多边形 (用于最终切掉畸变边)]
+            OGRFeature* featStrict = OGRFeature::CreateFeature(pLayerStrict->GetLayerDefn());
+            OGRLinearRing ringStrict;
+            ringStrict.addPoint(g->minX, g->maxY);
+            ringStrict.addPoint(g->maxX, g->maxY);
+            ringStrict.addPoint(g->maxX, g->minY);
+            ringStrict.addPoint(g->minX, g->minY);
+            ringStrict.addPoint(g->minX, g->maxY);
+            OGRPolygon polyStrict; polyStrict.addRing(&ringStrict);
+            featStrict->SetGeometry(&polyStrict);
+            pLayerStrict->CreateFeature(featStrict);
+            OGRFeature::DestroyFeature(featStrict);
         }
-    }; 
+        GDALClose(pExpandDS);
+        GDALClose(pStrictDS);
 
-    ProcessBatch(backgroundImageToGrids, "底层备胎影像");
-    ProcessBatch(primaryImageToGrids, "顶层主选影像");
+        // ---------------------------------------------------------
+        // 步骤 2: 第一次 Warp 抠图 (带缓冲区 Expand)
+        // ---------------------------------------------------------
+        std::string tempExpandTiff = fs::path(outTiffPath).parent_path().string() + "/tmp_expand_" + std::to_string(imgIdx) + ".tif";
+        GDALDatasetH hSrcDS = GDALOpen(tciPath.c_str(), GA_ReadOnly);
 
+        const char* warpOptsExpand[] = {
+            "-cutline", memExpandPath.c_str(), "-crop_to_cutline", // <--- 删除了导致找不到图层的 -cl
+            "-t_srs", "EPSG:4326", "-tr", "0.0001", "0.0001", "-tap", "-r", "near",
+            "-srcnodata", "0 0 0", "-dstnodata", "0 0 0",
+            "-of", "GTiff", "-co", "COMPRESS=LZW",
+            "-wo", "NUM_THREADS=ALL_CPUS", nullptr
+        };
+        GDALWarpAppOptions* psWarpOptsExpand = GDALWarpAppOptionsNew((char**)warpOptsExpand, nullptr);
+        GDALDatasetH hExpandDS = GDALWarp(tempExpandTiff.c_str(), nullptr, 1, &hSrcDS, psWarpOptsExpand, nullptr);
+        GDALWarpAppOptionsFree(psWarpOptsExpand);
+        GDALClose(hSrcDS);
+        if (hExpandDS) GDALClose(hExpandDS);
+
+        // ---------------------------------------------------------
+        // 步骤 3: 匀色算法 (在这个带缓冲区的 TIFF 上进行)
+        // ---------------------------------------------------------
+        SuperDebug::Info(">> 正在对源影像 {} 覆盖的网格区进行匀色...", imgIdx);
+        std::string balancedExpandTiff = fs::path(outTiffPath).parent_path().string() + "/tmp_balanced_" + std::to_string(imgIdx) + ".tif";
+        
+        bool isBalanced = RSPIP::Algorithm::ColorBalance::TileColorBalancer::ProcessTile(tempExpandTiff, refBaseMapPath, balancedExpandTiff);
+        std::string pathForStrictWarp = isBalanced ? balancedExpandTiff : tempExpandTiff;
+
+        // ---------------------------------------------------------
+        // 步骤 4: 第二次 Warp 抠图 (严格裁剪，把带有滤波畸变的缓冲区切掉)
+        // ---------------------------------------------------------
+        std::string finalStrictTiff = fs::path(outTiffPath).parent_path().string() + "/tmp_strict_" + std::to_string(imgIdx) + ".tif";
+        
+        GDALDatasetH hBalancedDS = GDALOpen(pathForStrictWarp.c_str(), GA_ReadOnly);
+        const char* warpOptsStrict[] = {
+            "-cutline", memStrictPath.c_str(), "-crop_to_cutline", 
+            "-tr", "0.0001", "0.0001", "-tap",
+            "-srcnodata", "0 0 0", "-dstnodata", "0 0 0",
+            "-of", "GTiff", "-co", "COMPRESS=LZW",
+            "-wo", "NUM_THREADS=ALL_CPUS", nullptr
+        };
+        GDALWarpAppOptions* psWarpOptsStrict = GDALWarpAppOptionsNew((char**)warpOptsStrict, nullptr);
+        GDALDatasetH hStrictDS = GDALWarp(finalStrictTiff.c_str(), nullptr, 1, &hBalancedDS, psWarpOptsStrict, nullptr);
+        GDALWarpAppOptionsFree(psWarpOptsStrict);
+        
+        if (hBalancedDS) GDALClose(hBalancedDS);
+        if (hStrictDS) GDALClose(hStrictDS);
+
+        finalStrictTiffs.push_back(finalStrictTiff);
+
+        // ---------------------------------------------------------
+        // 步骤 5: 销毁当前循环的中间缓冲文件
+        // ---------------------------------------------------------
+        VSIUnlink(memExpandPath.c_str()); 
+        VSIUnlink(memStrictPath.c_str());
+        std::error_code ec;
+        fs::remove(tempExpandTiff, ec);
+        if (isBalanced) fs::remove(balancedExpandTiff, ec);
+    }
 
     // ---------------------------------------------------------
     // 步骤 F: 最终组装 (无缝覆盖拼图)
@@ -252,4 +230,4 @@ bool MosaicBuilder::Build(const std::vector<GridCell>& grids,
     return isSuccess;
 }
 
-} 
+}
