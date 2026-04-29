@@ -14,9 +14,8 @@ struct CloudMask {
     double pixelWidth = 0.0;
     double pixelHeight = 0.0;
     std::vector<uint8_t> data;
-
-    // 计算局部晴空率的完美函数声明
-    double GetLocalClearRatio(double rMinX, double rMaxX, double rMinY, double rMaxY) const;
+    // 返回 std::pair<有效物理覆盖率, 晴空率>
+    std::pair<double, double> GetLocalCoverage(double rMinX, double rMaxX, double rMinY, double rMaxY) const;
 };
 
 }

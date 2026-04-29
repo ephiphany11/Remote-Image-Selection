@@ -79,7 +79,16 @@ void AdaptiveGridManager::OptimizeSelection(const std::vector<ImageMetadata>& ca
                         double uMaxX = std::max({x[0], x[1], x[2], x[3]});
                         double uMinY = std::min({y[0], y[1], y[2], y[3]});
                         double uMaxY = std::max({y[0], y[1], y[2], y[3]});
-                        currentLocalClear = img.mask.GetLocalClearRatio(uMinX, uMaxX, uMinY, uMaxY);
+                        
+                        // 【核心修复】：对接新的双指标覆盖率函数
+                        auto coverage = img.mask.GetLocalCoverage(uMinX, uMaxX, uMinY, uMaxY);
+                        
+                        // 在粗筛阶段同样实施“物理黑边拦截”
+                        if (coverage.first >= 0.99) {
+                            currentLocalClear = coverage.second; // 物理覆盖合格，采用其晴空率
+                        } else {
+                            currentLocalClear = 0.0; // 物理覆盖不合格，直接判死刑，分数为0
+                        }
                     }
                     OGRCoordinateTransformation::DestroyCT(ct);
                 }

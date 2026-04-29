@@ -43,11 +43,12 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
     const double w_cloud = 50.0;   
     const double w_grad = 10.0;    
     const double w_ent = 10.0;     
-    // 【核心改动】：下调空间权重，宁可留点拼缝，也要保住清晰度
+    // 下调空间权重，宁可留点拼缝，也要保住清晰度
     const double w_spatial = 30.0; 
 
-    auto calcLocalClear = [](const GridCell& grid, const ImageMetadata& img) -> double {
-        if (img.nativeProjWKT.empty()) return img.score;
+    // 返回 <物理有效覆盖率, 晴空率>
+    auto calcLocalCoverage = [](const GridCell& grid, const ImageMetadata& img) -> std::pair<double, double> {
+        if (img.nativeProjWKT.empty()) return {img.score, img.score};
         
         OGRSpatialReference gridSRS, imgSRS;
         gridSRS.importFromEPSG(4326);
@@ -56,7 +57,7 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
         imgSRS.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
 
         OGRCoordinateTransformation* ct = OGRCreateCoordinateTransformation(&gridSRS, &imgSRS);
-        double localClear = 0.0;
+        std::pair<double, double> result = {0.0, 0.0};
         if (ct) {
             double x[4] = {grid.minX, grid.maxX, grid.maxX, grid.minX};
             double y[4] = {grid.maxY, grid.maxY, grid.minY, grid.minY};
@@ -65,11 +66,12 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
                 double uMaxX = std::max({x[0], x[1], x[2], x[3]});
                 double uMinY = std::min({y[0], y[1], y[2], y[3]});
                 double uMaxY = std::max({y[0], y[1], y[2], y[3]});
-                localClear = img.mask.GetLocalClearRatio(uMinX, uMaxX, uMinY, uMaxY);
+                
+                result = img.mask.GetLocalCoverage(uMinX, uMaxX, uMinY, uMaxY);
             }
             OGRCoordinateTransformation::DestroyCT(ct);
         }
-        return localClear;
+        return result;
     };
 
     auto computeLocalCost = [&](const ImageMetadata& img, double localClear) -> double {
@@ -111,6 +113,7 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
 
     int coveredCount = 0;
 
+    // 1. 初始最优分配
     for (auto& grid : grids) {
         if (!grid.isTarget) continue;
 
@@ -123,14 +126,20 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
             const auto& img = candidates[i];
             if (!img.footprint || !img.footprint->Intersects(gridPoly)) continue;
 
-            double localClear = calcLocalClear(grid, img);
-            if (localClear < 0.98) continue; 
+            auto [validRatio, clearRatio] = calcLocalCoverage(grid, img);
+            
+            // 第一道防火墙：物理有效数据达不到 99%，直接剔除，杜绝黑边穿透
+            if (validRatio < 0.99) continue; 
+            
+            // 第二道防火墙：晴空率阈值
+            if (clearRatio < 0.98) continue; 
 
-            double cost = computeLocalCost(img, localClear);
+            // 用晴空率计算代价值
+            double cost = computeLocalCost(img, clearRatio);
             if (cost < minCost) {
                 minCost = cost;
                 bestImgIdx = (int)i;
-                bestLocalClear = localClear;
+                bestLocalClear = clearRatio;
             }
         }
         delete gridPoly;
@@ -143,6 +152,7 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
         }
     }
 
+    // 2. MRF 迭代平滑
     const int max_mrf_iterations = 3; 
     for (int iter = 0; iter < max_mrf_iterations; ++iter) {
         int changedCount = 0;
@@ -184,11 +194,14 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
                 const auto& img = candidates[candIdx];
                 if (!img.footprint || !img.footprint->Intersects(gridPoly)) continue;
 
-                double localClear = calcLocalClear(grids[i], img);
-                // 【核心改动】：坚守清晰度底线，绝不接纳低于 90% 晴空率的劣质影像
-                if (localClear < 0.9) continue; 
+                auto [validRatio, clearRatio] = calcLocalCoverage(grids[i], img);
+                
+                // 空间优化阶段，同样必须保证物理覆盖 
+                if (validRatio < 0.99) continue; 
+                // 坚守清晰度底线，绝不接纳低于 90% 晴空率的劣质影像
+                if (clearRatio < 0.9) continue; 
 
-                double localCost = computeLocalCost(img, localClear);
+                double localCost = computeLocalCost(img, clearRatio);
                 
                 double spatialPenalty = 0.0;
                 for (int nIdx : adjacencyList[i]) {
@@ -203,7 +216,7 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
                 if (totalCost < bestTotalCost) {
                     bestTotalCost = totalCost;
                     bestCandIdx = candIdx;
-                    bestCandClear = localClear;
+                    bestCandClear = clearRatio;
                 }
             }
             delete gridPoly;
@@ -217,6 +230,7 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
         if (changedCount == 0) break; 
     }
 
+    // 3. 兜底逻辑
     int fallbackCount = 0;
     for (auto& grid : grids) {
         if (!grid.isTarget || grid.isCovered) continue; 
@@ -229,9 +243,13 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
             const auto& img = candidates[i];
             if (!img.footprint || !img.footprint->Intersects(gridPoly)) continue;
 
-            double localClear = calcLocalClear(grid, img);
-            if (localClear > 0.01 && localClear > maxClear) {
-                maxClear = localClear;
+            auto [validRatio, clearRatio] = calcLocalCoverage(grid, img);
+            
+            // 兜底的底线是：不能留物理缝隙。哪怕云多一点，也比硬生生少一块数据强。
+            if (validRatio < 0.99) continue; 
+
+            if (clearRatio > 0.01 && clearRatio > maxClear) {
+                maxClear = clearRatio;
                 bestImgIdx = (int)i;
             }
         }

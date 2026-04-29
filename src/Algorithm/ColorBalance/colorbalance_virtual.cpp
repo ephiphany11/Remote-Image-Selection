@@ -93,9 +93,10 @@ int colorbalance_image2image_RGB(string RootPath1, string RootPath2, string Root
         uchar* pR_src = channelsSrc[2].ptr<uchar>(y);
         float* pM_src = maskSrc.ptr<float>(y);
 
+        int tol = 2; // 引入极小容差，过滤掉重采样后变成 (0,1,0) 这种假黑边像元
         for (int x = 0; x < width; ++x) {
-            if (pB_ref[x] != 0 || pG_ref[x] != 0 || pR_ref[x] != 0) pM_ref[x] = 1.0f;
-            if (pB_src[x] != 0 || pG_src[x] != 0 || pR_src[x] != 0) pM_src[x] = 1.0f;
+            if (pB_ref[x] > tol || pG_ref[x] > tol || pR_ref[x] > tol) pM_ref[x] = 1.0f;
+            if (pB_src[x] > tol || pG_src[x] > tol || pR_src[x] > tol) pM_src[x] = 1.0f;
         }
     }
 
@@ -135,14 +136,18 @@ int colorbalance_image2image_RGB(string RootPath1, string RootPath2, string Root
         Mat result = diff.mul(gain) + meanSrc;
 
         // 还原 NoData 区域并截断溢出值
-        for (int y = 0; y < height; ++y) {
+       for (int y = 0; y < height; ++y) {
             float* pRes = result.ptr<float>(y);
-            float* pM = maskRef.ptr<float>(y); // 结果的有效区由结构图(Ref)决定
+            
+            // 【致命逻辑修正】：有效区掩膜必须由高分源影像决定，绝不能用底图！
+            // 把原来的 float* pM = maskRef.ptr<float>(y); 改为：
+            float* pM = maskSrc.ptr<float>(y); 
+            
             uchar* pOut = channelsOut[c].ptr<uchar>(y);
             
             for (int x = 0; x < width; ++x) {
                 if (pM[x] == 0.0f) {
-                    pOut[x] = 0; // NoData 区域置 0
+                    pOut[x] = 0; // 只要源头是黑边，强制打回 0,0,0，保证其在 VRT 中绝对透明
                 } else {
                     float val = pRes[x];
                     if (val > 255.0f) val = 255.0f;

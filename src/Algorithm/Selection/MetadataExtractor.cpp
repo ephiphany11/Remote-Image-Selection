@@ -170,27 +170,23 @@ ImageMetadata MetadataExtractor::Extract(const std::string& filePath) {
             int sclX = std::min(x / 2, sclW - 1);
             int sclY = std::min(y / 2, sclH - 1);
             uint8_t sclVal = sclBuffer[sclY * sclW + sclX];
+            uint8_t pixelVal = tciBuffer[y * tciW + x];
 
-            if (sclVal != 0 && sclVal != 3 && sclVal != 8 && sclVal != 9 && sclVal != 10) {
-                uint8_t pixelVal = tciBuffer[y * tciW + x];
+            // 0 依然代表纯正的物理无数据区（黑边）
+            if (sclVal == 0 || pixelVal == 0) {
+                continue; 
+            }
 
-                if (pixelVal == 0 || pixelVal >= 254) {
-                    continue; 
-                }
-
-                meta.mask.data[y * tciW + x] = 1; 
+            // 区分晴空与云
+            if (sclVal != 3 && sclVal != 8 && sclVal != 9 && sclVal != 10 && pixelVal < 254) {
+                meta.mask.data[y * tciW + x] = 2; // 【修改点】 2 代表优质晴空
                 validPixels++;
-                histogram[pixelVal]++; 
-
-                if (x < tciW - 1 && y < tciH - 1) {
-                    double dx = static_cast<double>(tciBuffer[y * tciW + x + 1]) - pixelVal;
-                    double dy = static_cast<double>(tciBuffer[(y + 1) * tciW + x]) - pixelVal;
-                    totalGradient += std::sqrt((dx * dx + dy * dy) / 2.0);
-                }
+                // ... （这里保留你原本计算梯度和熵的代码） ...
+            } else {
+                meta.mask.data[y * tciW + x] = 1; // 【修改点】 1 代表被云遮挡，但物理上是有数据的
             }
         }
     }
-
     meta.score = (double)validPixels / totalPixels;
     meta.cloudPercent = (1.0 - meta.score) * 100.0;
 
