@@ -37,10 +37,7 @@ static std::string FindTciImage(const std::string& safeOrXmlPath) {
     return "";
 }
 
-// ==============================================================================
-// 新增：基于 GDAL VRT 的极速无缝硬拼
 // 底层逻辑：将所有严格切好的无交集瓦片组装成虚拟数据集，一次性快速写入大 TIFF
-// ==============================================================================
 bool MosaicBuilder::DirectMosaic(const std::vector<std::string>& tileTiffs, const std::string& outTiffPath) {
     if (tileTiffs.empty()) return false;
     
@@ -213,14 +210,9 @@ bool MosaicBuilder::Build(const std::vector<GridCell>& grids,
         fs::remove(tempExpandTiff, ec);
         if (isBalanced) fs::remove(balancedExpandTiff, ec);
     }
-
-    // ---------------------------------------------------------
-    // 步骤 F: 最终组装 (无缝覆盖拼图)
-    // ---------------------------------------------------------
+    //F无缝拼图
     SuperDebug::Info("开始生成最终大图 (基于 GDAL VRT 的无缝硬拼)...");
     std::string finalOutPath = GetSafeOutputPath(outTiffPath);
-    
-    // 直接用 VRT 进行组装，替代原先沉重的羽化代码
     bool isSuccess = DirectMosaic(finalStrictTiffs, finalOutPath);
 
     // 清理最终严格裁剪的中间瓦片

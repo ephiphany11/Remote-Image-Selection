@@ -6,10 +6,8 @@
 #include <filesystem>
 #include <cmath>
 #include <map>
-#include <algorithm> // 必须包含此库以支持 std::transform
-
+#include <algorithm> 
 namespace fs = std::filesystem;
-
 namespace RSPIP {
 namespace Algorithm {
 namespace Selection {
@@ -17,14 +15,10 @@ namespace Selection {
 // 通用辅助函数：在 SAFE 目录下寻找指定后缀的影像文件
 static std::string FindImageBySuffix(const std::string& safePath, const std::string& suffix) {
     try {
-        // 【核心修正1：防崩溃机制】跳过无权限的文件，防止整个目录遍历器闪退
         auto options = fs::directory_options::skip_permission_denied;
-        
         for (const auto& entry : fs::recursive_directory_iterator(safePath, options)) {
             if (entry.is_regular_file()) {
                 std::string path = entry.path().string();
-                
-                // 【核心修正2：大小写降维打击】统一转小写比对，解决 Linux 严格区分大小写的问题
                 std::string pathLower = path;
                 std::string suffixLower = suffix;
                 std::transform(pathLower.begin(), pathLower.end(), pathLower.begin(), ::tolower);
@@ -40,8 +34,7 @@ static std::string FindImageBySuffix(const std::string& safePath, const std::str
     }
     return "";
 }
-
-// 提取边界的函数保持不变
+//转换坐标系并提取边界
 ::OGRGeometry* MetadataExtractor::ExtractFootprint(GDALDataset* ds) {
     if (!ds) return nullptr;
     double gt[6];
@@ -90,44 +83,37 @@ ImageMetadata MetadataExtractor::Extract(const std::string& filePath) {
         meta.dateStr = "19700101"; 
     }
 
-    // 2. 寻找 SCL 和 TCI（后缀传入小写即可）
+    // 2. 获取 SCL 与 TCI 路径
     std::string sclPath = FindImageBySuffix(filePath, "_scl_20m.jp2");
     std::string tciPath = FindImageBySuffix(filePath, "_tci_10m.jp2");
 
-    // 【核心修正3：暴露死因】绝不允许静默失败，找不到文件必须立刻在控制台报警
     if (sclPath.empty() || tciPath.empty()) {
-        SuperDebug::Error("【文件寻找失败】SCL: {}, TCI: {} -> 路径: {}", 
-                          sclPath.empty() ? "缺失" : "找到", 
-                          tciPath.empty() ? "缺失" : "找到", 
-                          meta.fileName);
+        SuperDebug::Error("【文件寻找失败】SCL或TCI缺失 -> {}", meta.fileName);
         return meta;
     }
 
     GDALDataset* sclDs = (GDALDataset*)GDALOpen(sclPath.c_str(), GA_ReadOnly);
     GDALDataset* tciDs = (GDALDataset*)GDALOpen(tciPath.c_str(), GA_ReadOnly);
 
-    // 【核心修正4：拦截底层解码错误】
     if (!sclDs || !tciDs) {
-        SuperDebug::Error("【GDAL解码失败】尝试打开 SCL: {}, TCI: {} (极大概率是缺少JP2OpenJPEG驱动)", 
-                          sclDs ? "成功" : "失败", 
-                          tciDs ? "成功" : "失败");
+        SuperDebug::Error("【GDAL解码失败】尝试打开 SCL或TCI 失败");
         if (sclDs) GDALClose(sclDs);
         if (tciDs) GDALClose(tciDs);
         return meta;
     }
 
-    // 提取空间参考和边界
+    // 3. 提取空间参考和边界
     meta.nativeProjWKT = tciDs->GetProjectionRef();
     meta.footprint = ExtractFootprint(tciDs);
     
-    // 【核心修正5：边界坐标提取失败也要拦截】
     if (!meta.footprint) {
-        SuperDebug::Error("【边界提取失败】无法读取 GeoTransform 坐标信息: {}", meta.fileName);
+        SuperDebug::Error("【边界提取失败】无法读取 GeoTransform: {}", meta.fileName);
         GDALClose(sclDs);
         GDALClose(tciDs);
         return meta;
     }
 
+    // 4. 准备影像数据缓冲
     int tciW = tciDs->GetRasterXSize();
     int tciH = tciDs->GetRasterYSize();
     int sclW = sclDs->GetRasterXSize();
@@ -136,72 +122,77 @@ ImageMetadata MetadataExtractor::Extract(const std::string& filePath) {
     double gt[6];
     tciDs->GetGeoTransform(gt);
 
-    // 初始化掩膜参数
     meta.mask.width = tciW;
     meta.mask.height = tciH;
     meta.mask.minX = gt[0];
     meta.mask.maxY = gt[3];
     meta.mask.pixelWidth = gt[1];
     meta.mask.pixelHeight = gt[5]; 
-    meta.mask.data.resize(tciW * tciH, 0);
+    meta.mask.data.resize(tciW * tciH, 0); // 初始全设为0(无效区)
 
     std::vector<uint8_t> sclBuffer(sclW * sclH);
     std::vector<uint8_t> tciBuffer(tciW * tciH);
     
-    // 接收状态码
     CPLErr errScl = sclDs->GetRasterBand(1)->RasterIO(GF_Read, 0, 0, sclW, sclH, sclBuffer.data(), sclW, sclH, GDT_Byte, 0, 0);
     CPLErr errTci = tciDs->GetRasterBand(1)->RasterIO(GF_Read, 0, 0, tciW, tciH, tciBuffer.data(), tciW, tciH, GDT_Byte, 0, 0);
 
-    // 如果任何一个波段读取失败，直接关闭句柄并当废片返回
     if (errScl != CE_None || errTci != CE_None) {
-        SuperDebug::Error("底层像元读取失败，可能文件损坏，已跳过: {}", meta.fileName);
+        SuperDebug::Error("底层像元读取失败，已跳过: {}", meta.fileName);
         GDALClose(sclDs);
         GDALClose(tciDs);
         return meta; 
     }
 
-    long long validPixels = 0;
-    long long totalPixels = tciW * tciH;
-    std::vector<long long> histogram(256, 0);
-    double totalGradient = 0.0;
+    // 5. 核心质量评估参数初始化
+    long long clearPixels = 0;             // 优质晴空像元数 (状态2)
+    long long totalValidPixels = 0;        // 物理上有数据的总像元数 (状态1+2，用于算宏观云量)
+    long long totalPixels = tciW * tciH;   // 理论总像元数
+    std::vector<long long> histogram(256, 0); 
+    double totalGradient = 0.0;            
 
+    // 6. 逐像素遍历计算
     for (int y = 0; y < tciH; ++y) {
         for (int x = 0; x < tciW; ++x) {
             int sclX = std::min(x / 2, sclW - 1);
             int sclY = std::min(y / 2, sclH - 1);
             uint8_t sclVal = sclBuffer[sclY * sclW + sclX];
             uint8_t pixelVal = tciBuffer[y * tciW + x];
-
-            // 0 依然代表纯正的物理无数据区（黑边）
             if (sclVal == 0 || pixelVal == 0) {
                 continue; 
             }
-
-            // 区分晴空与云
+            totalValidPixels++; 
+            // 判断是否为晴空
             if (sclVal != 3 && sclVal != 8 && sclVal != 9 && sclVal != 10 && pixelVal < 254) {
-                meta.mask.data[y * tciW + x] = 2; // 【修改点】 2 代表优质晴空
-                validPixels++;
-                // ... （这里保留你原本计算梯度和熵的代码） ...
+                meta.mask.data[y * tciW + x] = 2; // 标记为晴空
+                clearPixels++;
+
+                // 统计灰度直方图，用于后续计算信息熵
+                histogram[pixelVal]++; 
+
+                // 计算一阶差分梯度
+                if (x < tciW - 1 && y < tciH - 1) {
+                    double dx = static_cast<double>(tciBuffer[y * tciW + x + 1]) - pixelVal;
+                    double dy = static_cast<double>(tciBuffer[(y + 1) * tciW + x]) - pixelVal;
+                    totalGradient += std::sqrt((dx * dx + dy * dy) / 2.0);
+                }
             } else {
-                meta.mask.data[y * tciW + x] = 1; // 【修改点】 1 代表被云遮挡，但物理上是有数据的
+                meta.mask.data[y * tciW + x] = 1; // 标记为云遮挡
             }
         }
     }
-    meta.score = (double)validPixels / totalPixels;
-    meta.cloudPercent = (1.0 - meta.score) * 100.0;
-
-    if (validPixels > 0) {
-        meta.averageGradient = totalGradient / validPixels;
+    meta.score = totalPixels > 0 ? (double)clearPixels / totalPixels : 0.0;
+    meta.cloudPercent = totalValidPixels > 0 ? (1.0 - (double)clearPixels / totalValidPixels) * 100.0 : 100.0;
+    if (clearPixels > 0) {
+        meta.averageGradient = totalGradient / clearPixels; // 只在晴空区求梯度均值
         double entropy = 0.0;
         for (int i = 0; i < 256; ++i) {
             if (histogram[i] > 0) {
-                double p = (double)histogram[i] / validPixels;
+                double p = (double)histogram[i] / clearPixels; // 计算该灰度的概率密度
                 entropy -= p * std::log2(p);
             }
         }
         meta.entropy = entropy;
     }
-
     SuperDebug::Info("影像评估完毕: {}, 晴空率:{:.2f}%, 梯度:{:.2f}, 信息熵:{:.2f}", 
                      meta.fileName, meta.score * 100.0, meta.averageGradient, meta.entropy);
 

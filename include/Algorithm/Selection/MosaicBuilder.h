@@ -14,7 +14,7 @@ public:
                       const std::string& refBaseMapPath);
 
 private:
-    // 新增：利用 GDAL VRT 进行极速无缝硬拼的函数
+    // 利用 GDAL VRT 进行极速无缝硬拼的函数
     static bool DirectMosaic(const std::vector<std::string>& tileTiffs, 
                              const std::string& outTiffPath);
 };

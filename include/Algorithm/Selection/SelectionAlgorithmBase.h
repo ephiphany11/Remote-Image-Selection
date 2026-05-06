@@ -12,7 +12,7 @@ namespace Selection {
 struct SelectionConfig {
     double MinScoreThreshold = 0.4;     
     double MinContributionRatio = 0.15; 
-    bool EnableParallel = true;         
+    bool EnableParallel = true;     
     int MaxSelectedImages = 100;        
 };
 

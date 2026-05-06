@@ -11,7 +11,6 @@ namespace Algorithm {
 namespace Selection {
 
 AdaptiveGridManager::AdaptiveGridManager(double gridPhysicalSize) : m_gridSize(gridPhysicalSize) {}
-
 // 判断网格是否与目标区域相交
 bool AdaptiveGridManager::IsGridInGeometry(const GridCell& grid, void* ogrGeometry) {
     OGRGeometry* targetGeom = static_cast<OGRGeometry*>(ogrGeometry);
@@ -79,15 +78,14 @@ void AdaptiveGridManager::OptimizeSelection(const std::vector<ImageMetadata>& ca
                         double uMaxX = std::max({x[0], x[1], x[2], x[3]});
                         double uMinY = std::min({y[0], y[1], y[2], y[3]});
                         double uMaxY = std::max({y[0], y[1], y[2], y[3]});
-                        
-                        // 【核心修复】：对接新的双指标覆盖率函数
+                    
                         auto coverage = img.mask.GetLocalCoverage(uMinX, uMaxX, uMinY, uMaxY);
                         
                         // 在粗筛阶段同样实施“物理黑边拦截”
                         if (coverage.first >= 0.99) {
                             currentLocalClear = coverage.second; // 物理覆盖合格，采用其晴空率
                         } else {
-                            currentLocalClear = 0.0; // 物理覆盖不合格，直接判死刑，分数为0
+                            currentLocalClear = 0.0; 
                         }
                     }
                     OGRCoordinateTransformation::DestroyCT(ct);
@@ -118,7 +116,6 @@ std::vector<std::string> AdaptiveGridManager::GetSelectedImages(const std::vecto
     return std::vector<std::string>(uniquePaths.begin(), uniquePaths.end());
 }
 
-// 通用的底层导出逻辑，避免代码冗余
 static bool InternalExport(const std::string& outPath, const char* driverName, const std::vector<GridCell>& grids, const std::vector<ImageMetadata>& candidates) {
     GDALDriver* driver = GetGDALDriverManager()->GetDriverByName(driverName);
     if (!driver) return false;
@@ -127,8 +124,6 @@ static bool InternalExport(const std::string& outPath, const char* driverName, c
 
     OGRSpatialReference srs; srs.importFromEPSG(4326);
     OGRLayer* layer = ds->CreateLayer("GridSelection", &srs, wkbPolygon, nullptr);
-
-    // Shapefile 字段名限制在 10 个字符以内
     OGRFieldDefn f1("GridID", OFTInteger); layer->CreateField(&f1);
     OGRFieldDefn f2("Covered", OFTInteger); layer->CreateField(&f2);
     OGRFieldDefn f3("Image", OFTString); layer->CreateField(&f3);

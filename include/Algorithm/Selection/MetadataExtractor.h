@@ -2,7 +2,6 @@
 #include "ImageMetadata.h"
 #include <string>
 
-// 同样，前置声明
 class GDALDataset;
 class OGRGeometry;
 

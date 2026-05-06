@@ -43,7 +43,6 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
     const double w_cloud = 50.0;   
     const double w_grad = 10.0;    
     const double w_ent = 10.0;     
-    // 下调空间权重，宁可留点拼缝，也要保住清晰度
     const double w_spatial = 30.0; 
 
     // 返回 <物理有效覆盖率, 晴空率>
@@ -93,7 +92,7 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
     };
 
     std::vector<std::vector<int>> adjacencyList(grids.size());
-    const double eps = 1e-4; 
+    const double eps = 1e-4; // 大约 10 米的经纬度差距
     for (size_t i = 0; i < grids.size(); ++i) {
         if (!grids[i].isTarget) continue;
         for (size_t j = i + 1; j < grids.size(); ++j) {
@@ -128,12 +127,9 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
 
             auto [validRatio, clearRatio] = calcLocalCoverage(grid, img);
             
-            // 第一道防火墙：物理有效数据达不到 99%，直接剔除，杜绝黑边穿透
             if (validRatio < 0.99) continue; 
-            
-            // 第二道防火墙：晴空率阈值
+            // 晴空率阈值
             if (clearRatio < 0.98) continue; 
-
             // 用晴空率计算代价值
             double cost = computeLocalCost(img, clearRatio);
             if (cost < minCost) {
@@ -200,9 +196,7 @@ void UcsTileSelection::RunSearch(std::vector<GridCell>& grids,
                 if (validRatio < 0.99) continue; 
                 // 坚守清晰度底线，绝不接纳低于 90% 晴空率的劣质影像
                 if (clearRatio < 0.9) continue; 
-
                 double localCost = computeLocalCost(img, clearRatio);
-                
                 double spatialPenalty = 0.0;
                 for (int nIdx : adjacencyList[i]) {
                     if (currentAssignments[nIdx] != -1) {

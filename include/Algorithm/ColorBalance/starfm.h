@@ -43,7 +43,7 @@ void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_i
        int y = pixel_index / img_width;
        int x = pixel_index % img_width;
 
-       // 【修复核心】：进行跨波段的真实 NoData 判定
+       //进行跨波段的真实 NoData 判定
        // 只有当该物理坐标(x, y)在所有参与的波段上均为 0 时，才认为是无效黑边
        bool is_nodata_h1 = true;
        bool is_nodata_l2 = true;
@@ -68,7 +68,6 @@ void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_i
           int dist_y = std::min(y, img_height - 1 - y);
           int min_dist = std::min(dist_x, dist_y);
 
-          // 【核心缝隙消除技术：边缘频域羽化】
           int fade_pixels = 30; 
           double current_gain = 1.0; 
           if (min_dist < fade_pixels) 
@@ -77,8 +76,7 @@ void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_i
           }
     
            // 执行衰减融合
-           double texture_boost = 1.2; 
-    
+           double texture_boost = 1.0; // 可以根据需要调整这个参数，增加对高频细节的增强力度 
            // 执行衰减融合，并将高频细节乘以 texture_boost
            double val = l2 + (h1 - l1) * current_gain * texture_boost;
     
@@ -117,7 +115,6 @@ void ProcessImages(T* reference_img, T* coarse_img1, T* coarse_img2, T* result_i
         coarse1_dataset->RasterIO(GF_Read, 0, 0, width, height, coarse_data1, width, height, data_type, band_count, nullptr, 0, 0, 0);
         coarse2_dataset->RasterIO(GF_Read, 0, 0, width, height, coarse_data2, width, height, data_type, band_count, nullptr, 0, 0, 0);
 
-        // 【Alpha通道保护核心】：先将原图数据全盘复制给结果，保证第4波段（Alpha）不丢失
         for(size_t i = 0; i < data_size; ++i) { result_data[i] = reference_data[i]; }
 
         // 只对前3个波段(RGB)执行匀色
